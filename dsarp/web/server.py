@@ -209,8 +209,7 @@ class App:
             if job is not None:
                 if job.status in ACTIVE:
                     status = job.status
-                elif job.status in ("failed", "lost") and (
-                        not outs["exists"] or (outs["mtime"] or 0) < (job.started or job.created)):
+                elif job.status in ("failed", "lost"):      # also when the failing job wrote its output
                     status = job.status
                 elif job.status == "cancelled" and not outs["exists"]:   # older outputs stay valid
                     status = job.status

@@ -107,6 +107,13 @@ def modules_reported(repo: Path) -> list[str]:
     return sorted(out)
 
 
+def test_classes_built(repo: Path, module: str) -> bool:
+    """Were the test classes of ``module`` compiled (Maven ``target/test-classes``, Gradle ``build/classes/*/test``)?"""
+    d = repo / module
+    return any(any(p.rglob("*.class")) for p in [d / "target" / "test-classes", *d.glob("build/classes/*/test")]
+               if p.is_dir())
+
+
 # ------------------------------------------------------------------ the baseline
 def run(repo: str | Path, out_dir: str | Path, tool: str = "auto", timeout: int | None = None,
         reruns: int = RERUNS, log=print, coverage: bool = True) -> dict:
@@ -151,7 +158,11 @@ def run(repo: str | Path, out_dir: str | Path, tool: str = "auto", timeout: int 
     res["tests_run"] = run_n
     res["modules_with_tests"] = modules_with_tests(repo)
     res["modules_reported"] = modules_reported(repo)
-    res["missing_modules"] = sorted(set(res["modules_with_tests"]) - set(res["modules_reported"]))
+    missing = sorted(set(res["modules_with_tests"]) - set(res["modules_reported"]))
+    # a module whose test classes were compiled but that ran no test is configured that way (all its tests are
+    # integration tests excluded from the unit test run, e.g. ``<exclude>it/**</exclude>``): not a gap
+    res["modules_without_unit_tests"] = [m for m in missing if finished and test_classes_built(repo, m)]
+    res["missing_modules"] = [m for m in missing if m not in res["modules_without_unit_tests"]]
     if not finished:
         res["reasons"].append(f"the test suite did not finish within {timeout} s")
     if res["missing_modules"]:
