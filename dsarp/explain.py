@@ -250,6 +250,14 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
         elif not group.get("skipped"):
             lines.append("- **No plan recommended:** no candidate removed part of the smell without causing "
                          "more harm (new smells, cost) than benefit. Candidates are listed in `summary.csv`.")
+        rx = group.get("relaxation") or {}
+        for o in rx.get("options", []):
+            lines.append(f"- **Would be possible:** {o['text']} (conditional plan `{o['plan']}`, not recommended)")
+        if rx and not rx.get("found"):
+            lines.append(f"- **Relaxing the rules:** {rx.get('text')}")
+        if group.get("joint") and not group.get("recommended"):
+            lines.append(f"- **Planned together with** {', '.join(x for x in group['joint']['groups'] if x != group['group_id'])}: "
+                         "no set of steps helps two of them at once without new smells")
         if group.get("quick_fixes"):
             lines.append(f"- **Quick fixes:** {len(group['quick_fixes'])} (see `plans.json`)")
         adv = group.get("advice") or {}
@@ -263,6 +271,8 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
     sim = plan["simulation"]
     lines.append(f"- **Recommended plan:** `{plan['name']}` with {len(plan['operations'])} steps, "
                  f"score {plan['score']}, change cost {plan['change_cost']}")
+    if plan.get("joint_with"):
+        lines.append(f"- **Planned together with:** {', '.join(plan['joint_with'])} (the same steps help them too)")
     conf = plan.get("confidence") or {}
     if conf:
         parts = [f"calibration {conf['calibration']} ({conf['verified_before']} plans of this type verified)"]

@@ -57,6 +57,7 @@ SUPPORTED = {("cyclic_dependency", "package"), ("unstable_dependency", "package"
 ORIGINAL = {("cyclic_dependency", "package"), ("unstable_dependency", "package"), ("hub_like_dependency", "package")}
 LARGE_GROUP = 25
 MIN_BENEFIT = 0.05      # a recommended plan removes at least this share of its smell (smaller changes are noise)
+RELAX_WORTH = 0.20      # below this, the relaxation analysis also tries moving widely used API
 WEIGHTS = {"new_smell": 0.25, "side_removed": 0.05, "cost": 0.30, "cost_scale": 20.0, "made_public": 0.01,
            "api_break": 0.20, "api_scale": 20.0, "risky": 0.15, "uncovered": 0.10}
 # public types and members a recommended plan may break for users of the library (None: no limit);
@@ -167,11 +168,14 @@ class Planner:
                  time_limit: float = 60.0, log=print, affinity: str | Path | None = None,
                  search: str = "auto", search_time: float = 120.0, llm=None, api_policy: str = "balanced",
                  max_api_breaks: int | None = -1, compat: str = "stubs", no_widening: bool = False,
-                 pareto: str = "auto", pareto_evals: int = 60, min_benefit: float = MIN_BENEFIT):
+                 pareto: str = "auto", pareto_evals: int = 60, min_benefit: float = MIN_BENEFIT,
+                 relax: str = "auto", joint: str = "auto"):
         self.log = log
         if pareto not in ("auto", "always", "never"):
             raise ValueError("pareto must be auto, always or never")
         self.pareto, self.pareto_evals, self.min_benefit = pareto, pareto_evals, min_benefit
+        self.relax, self.joint = relax, joint
+        self._ctx: dict[str, tuple] = {}          # group id -> (kind, core, central, ctx), for joint planning
         self.compat = compat
         self.no_widening = no_widening
         # -1: the default of the API policy; None: no limit
@@ -382,6 +386,7 @@ class Planner:
         core = scope.get("core", []) if kind != "hub_like_dependency:class" else [central]
         t0 = time.time()
         plans, info, ctx = self._extra_plans(row, kind, scope)
+        self._ctx[gid] = (kind, core, central, ctx)
         out["solve_seconds"] = round(time.time() - t0, 1)
         out.update({"model": {k: v for k, v in info.items() if k not in ("skipped", "why_none")}, "context": ctx})
         if info.get("skipped"):
@@ -433,8 +438,53 @@ class Planner:
     def plan_group(self, row) -> dict:
         from .confidence import annotate
         out = self._plan_group(row)
+        if self.relax != "never" and out.get("recommended") is None and out.get("plans"):
+            self._relax(row, out)
         annotate(out, self.lessons.calibration(out["type"]), getattr(self.rf, "coverage", {}) or {})
         return out
+
+    def _relax(self, row, out: dict) -> None:
+        """The smallest sets of rules that would have to be relaxed for a plan (see :mod:`.relax`)."""
+        from .pareto import clean_op
+        from .relax import CHEAP, acceptable, describe, minimal_relaxations
+
+        def judge(e, r):
+            return acceptable(e, r, self.needed_benefit, WEIGHTS["new_smell"])
+        sets, best = minimal_relaxations(out["plans"], judge)
+        small = not sets or max((best[s].get("benefit") or 0) for s in sets) < RELAX_WORTH
+        if small and self.rf.frozen:               # plan the group again with the widely used API movable
+            saved, saved_pareto = self.rf.frozen, self.pareto
+            self.rf.frozen = {}
+            try:
+                alt = self._plan_group(row)
+            finally:
+                self.rf.frozen, self.pareto = saved, saved_pareto
+            known = [[clean_op(o) for o in p.get("operations", [])] for p in out["plans"]]
+            extra = [p for p in alt["plans"] if p.get("operations") and "score" in p
+                     and not any(_same_ops([clean_op(o) for o in p["operations"]], k) for k in known)]
+            s2, b2 = minimal_relaxations(extra, judge, rules=CHEAP, max_size=2, min_size=0)
+            for s_, p in b2.items():
+                if (p.get("benefit") or 0) <= max([(best[x].get("benefit") or 0) for x in sets] + [0]):
+                    continue                       # not better than what the cheaper relaxations give
+                p = {**p, "name": f"if_relaxed_{p['name']}", "conditional": True}
+                out["plans"].append(p)
+                key = frozenset(s_ | {"frozen_api"})
+                sets.append(key)
+                best[key] = p
+        if not sets:
+            out["relaxation"] = {"found": False, "text": "no relaxation of DSARP's rules (up to three at a time, "
+                                                         "moving widely used API included) gives a plan"}
+            return
+        order = sorted(sets, key=lambda s: (len(s), -(best[s].get("benefit") or 0)))
+        top = order[0]
+        most = max(sets, key=lambda s: (best[s].get("benefit") or 0, -len(s)))
+        options = [top] + ([most] if most != top else [])
+        out["relaxation"] = {"found": True, "rules": [sorted(s) for s in order[:4]], "plan": best[top]["name"],
+                             "benefit": best[top].get("benefit"), "steps": len(best[top].get("operations", [])),
+                             "options": [{"rules": sorted(s), "plan": best[s]["name"],
+                                          "benefit": best[s].get("benefit"), "text": describe(s, best[s])}
+                                         for s in options],
+                             "text": " / ".join(describe(s, best[s]) for s in options)}
 
     def _plan_group(self, row) -> dict:
         gid, t = row["group_id"], row["type"]
@@ -450,6 +500,7 @@ class Planner:
         if gf is None:
             return out
         pm = PlanModel(self.rf, gf)
+        self._ctx[gid] = (t, gf.core, row["central"] if t != "cyclic_dependency" else "", None)
         t0 = time.time()
         plans = pm.plans(time_limit=self.time_limit, backend=self.backend)
         if t == "cyclic_dependency":
@@ -495,6 +546,67 @@ class Planner:
             out["no_plan_reason"] = why_rejected(out["plans"])
         return out
 
+    # ------------------------------------------------------------------ joint planning of overlapping groups
+
+    def _joint(self, results: list[dict], max_groups: int = 8) -> None:
+        """Groups of the same smell type that share elements and have no plan are planned together: one
+        Pareto search over all their steps, each candidate set simulated for every group of the component.
+        A joint plan is offered to each group it is acceptable for (with the groups it was planned with)."""
+        import networkx as nx
+
+        from .confidence import annotate
+        from .pareto import ParetoPlanner, clean_op
+        if self.joint == "never":
+            return
+        open_ = [g for g in results if not g.get("recommended") and g["group_id"] in self._ctx
+                 and any(p.get("operations") and not p.get("conditional") for p in g["plans"])]
+        g = nx.Graph()
+        g.add_nodes_from(x["group_id"] for x in open_)
+        for i, a in enumerate(open_):
+            for b in open_[i + 1:]:
+                if a["type"] == b["type"] and set(a.get("core") or []) & set(b.get("core") or []):
+                    g.add_edge(a["group_id"], b["group_id"])
+        by_id = {x["group_id"]: x for x in open_}
+        for comp in nx.connected_components(g):
+            if len(comp) < 2:
+                continue
+            members = sorted(comp, key=lambda x: by_id[x]["rank"])[:max_groups]
+            sources = [[clean_op(o) for o in p["operations"]] for m in members for p in by_id[m]["plans"]
+                       if p.get("operations") and not p.get("conditional") and (p.get("benefit") or 0) > 0]
+            if not sources:
+                continue
+
+            def evaluate(ops, members=members):
+                each = {}
+                for m in members:
+                    kind, core, central, ctx = self._ctx[m]
+                    each[m] = self._evaluate(self._plan_of(m, "joint", ops), kind, core, central, ctx)
+                return {"benefit": sum(e["benefit"] for e in each.values()) / len(each),
+                        "new_smell_count": max(e.get("new_smell_count") or 0 for e in each.values()),
+                        "score": sum(e["score"] for e in each.values()),
+                        "checks": {"status": "blocked" if any((e.get("checks") or {}).get("status") == "blocked"
+                                                              for e in each.values()) else "ok"},
+                        "members": each}
+            pp = ParetoPlanner(evaluate, self._op_cost, backend=self.backend, time_limit=min(self.time_limit, 20.0),
+                               max_evaluations=3 * self.pareto_evals)   # single steps of all groups come first
+            res = pp.run(sources, max_api=self.max_api_breaks,
+                         acceptable=lambda e: sum(self._acceptable(x) for x in e["members"].values()) >= 2)
+            for name, ops, ev in res.plans:
+                for m, e in ev.entry["members"].items():
+                    if not self._acceptable(e):
+                        continue
+                    grp = by_id[m]
+                    grp["plans"].append({**e, "name": f"joint_{name.split('_', 1)[-1]}", "backend": "cpsat+simulation",
+                                         "joint_with": [x for x in members if x != m]})
+            for m in members:
+                grp = by_id[m]
+                grp["joint"] = {"groups": members, **res.info}
+                before = grp.get("recommended")
+                self._choose(grp)
+                if grp.get("recommended") and not before:
+                    grp.pop("relaxation", None)
+                    annotate(grp, self.lessons.calibration(grp["type"]), getattr(self.rf, "coverage", {}) or {})
+
     # ------------------------------------------------------------------ Pareto planner (CP-SAT + simulation)
 
     def _plan_of(self, gid: str, name: str, ops: list[dict], backend: str = "cpsat+simulation") -> Plan:
@@ -512,7 +624,8 @@ class Planner:
 
     def _choose(self, out: dict) -> None:
         """The recommended plan: the acceptable plan with the highest score."""
-        ok = [p for p in out["plans"] if p.get("operations") and "score" in p and self._acceptable(p)]
+        ok = [p for p in out["plans"] if p.get("operations") and "score" in p and not p.get("conditional")
+              and self._acceptable(p)]
         best = max(ok, key=lambda p: p["score"]) if ok else None
         out["recommended"] = best["name"] if best else None
         if best is not None:
@@ -580,6 +693,7 @@ class Planner:
                            if rec else ""))
                      + f" [{time.time() - t0:.0f} s]")
             results.append(r)
+        self._joint(results)
         return {"groups": results, "backends": slv.available_backends(), "weights": WEIGHTS,
                 "affinity_model": self.affinity, "search": self.search, "api_policy": self.rf.api_policy,
                 "max_api_breaks": self.max_api_breaks, "compat": self.compat,
