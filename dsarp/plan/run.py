@@ -57,7 +57,8 @@ SUPPORTED = {("cyclic_dependency", "package"), ("unstable_dependency", "package"
 ORIGINAL = {("cyclic_dependency", "package"), ("unstable_dependency", "package"), ("hub_like_dependency", "package")}
 LARGE_GROUP = 25
 MIN_BENEFIT = 0.05      # a recommended plan removes at least this share of its smell (smaller changes are noise)
-RELAX_WORTH = 0.20      # below this, the relaxation analysis also tries moving widely used API
+RELAX_WORTH = 0.20
+COMMUNITY_KINDS = {"cyclic_dependency", "scattered_functionality", "god_component", "feature_concentration"}      # below this, the relaxation analysis also tries moving widely used API
 WEIGHTS = {"new_smell": 0.25, "side_removed": 0.05, "cost": 0.30, "cost_scale": 20.0, "made_public": 0.01,
            "api_break": 0.20, "api_scale": 20.0, "risky": 0.15, "uncovered": 0.10}
 # public types and members a recommended plan may break for users of the library (None: no limit);
@@ -640,22 +641,72 @@ class Planner:
         if self.pareto == "auto" and rec is not None and not rec.get("new_smells") and (rec.get("benefit") or 0) >= 1:
             return
         sources = [[clean_op(o) for o in p["operations"]] for p in out["plans"]
-                   if p.get("operations") and (p.get("benefit") or 0) > 0]
+                   if p.get("operations") and (p.get("benefit") or 0) > 0 and not p.get("conditional")]
+        gid = out["group_id"]
+        if kind in COMMUNITY_KINDS and out.get("core"):          # regrouping by dependency/co-change communities
+            from .extra import extra
+            from .proposers import community_moves
+            moves = community_moves(self.rf, extra(self.rf), list(out["core"]))
+            if moves:
+                sources.append(moves)
+                out["communities"] = {"moves": len(moves)}
         if not sources:
             return
-        gid = out["group_id"]
+        extra_steps = (out.get("communities") or {}).get("moves", 0)
         pp = ParetoPlanner(lambda ops: self._evaluate(self._plan_of(gid, "pareto", ops), kind, core, central, ctx),
                            self._op_cost, backend=self.backend, time_limit=min(self.time_limit, 20.0),
-                           max_evaluations=self.pareto_evals)
+                           max_evaluations=self.pareto_evals + extra_steps)    # proposed steps need their own budget
         res = pp.run(sources, max_api=self.max_api_breaks, acceptable=self._acceptable)
         out["pareto"] = res.info
         known = [[clean_op(o) for o in p.get("operations", [])] for p in out["plans"]]
+        found = []
         for name, ops, ev in res.plans:
             if any(_same_ops(ops, k) for k in known):
                 continue
             entry = {**ev.entry, "name": name, "backend": "cpsat+simulation"}
             out["plans"].append(entry)
+            known.append(ops)
+            found.append(entry)
         self._choose(out)
+        self._beam_and_lns(out, pp, sources, known)
+
+    def _beam_and_lns(self, out: dict, pp, sources: list[list[dict]], known: list[list[dict]]) -> None:
+        """Two more planners on the same step pool and simulation cache (see :mod:`.proposers`)."""
+        from .pareto import clean_op, conflict_key
+        from .proposers import beam_search, lns_improve
+
+        def evaluate(ops):
+            return pp.evaluate(ops).entry
+
+        def clean_ok(e):
+            return self._acceptable(e) and not e.get("new_smell_count")
+        pool = pp.pool(sources)
+        pp.max_evaluations += self.pareto_evals // 2
+        beam = beam_search(pool, evaluate, width=3, depth=5, max_evaluations=self.pareto_evals // 2,
+                           acceptable=clean_ok)
+        if beam and not any(_same_ops(beam, k) for k in known):
+            out["plans"].append({**evaluate(beam), "name": "beam", "backend": "beam search+simulation"})
+            known.append(beam)
+        self._choose(out)
+        rec = next((p for p in out["plans"] if p["name"] == out.get("recommended")), None)
+        if rec is None or len(rec.get("operations", [])) < 2:
+            return
+
+        def master(fixed, free):
+            fk = {conflict_key(o) for o in fixed}
+            ok = [o for o in free if conflict_key(o) not in fk and not pp.evaluate([o]).blocked
+                  and pp.evaluate([o]).new_smells == 0]
+            if not ok:
+                return None
+            idx = pp._master(ok, [round(pp.evaluate([o]).benefit, 6) for o in ok],
+                             [max(float(self._op_cost(o)), 0.01) for o in ok], [], "max", None, None, None)
+            return [ok[i] for i in idx] if idx else None
+        pp.max_evaluations += 8
+        better = lns_improve([clean_op(o) for o in rec["operations"]], pool, evaluate, master, rounds=4,
+                             acceptable=clean_ok)
+        if better and not any(_same_ops(better, k) for k in known):
+            out["plans"].append({**evaluate(better), "name": "lns", "backend": "LNS+simulation"})
+            self._choose(out)
 
     def _search(self, gf, plans: list[Plan], t: str, central: str) -> tuple[dict | None, dict]:
         from ..search.mcts import Search

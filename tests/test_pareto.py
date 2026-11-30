@@ -107,3 +107,56 @@ def test_groups_that_share_elements_are_planned_together():
     rec = next(p for p in g1["plans"] if p["name"] == g1["recommended"])
     assert rec["joint_with"] == ["G2"] and [o["class"] for o in rec["operations"]] == ["p.A"]
     assert g3["recommended"] is None and "joint" not in g3                 # shares nothing with the others
+
+
+def _fake_repo():
+    from types import SimpleNamespace
+    pkg = {"a.A1": "a", "a.A2": "a", "a.B1": "a", "b.B2": "b", "b.B3": "b", "b.X": "b"}
+    E = lambda w: SimpleNamespace(weight=w)                                     # noqa: E731
+    edges = {("a.B1", "b.B2"): E(9), ("b.B2", "a.B1"): E(9), ("a.B1", "b.B3"): E(8), ("b.B3", "b.B2"): E(9),
+             ("a.A1", "a.A2"): E(9), ("a.A2", "a.A1"): E(9), ("b.X", "a.A1"): E(1)}
+    pc = {}
+    for c, p in pkg.items():
+        pc.setdefault(p, set()).add(c)
+    return SimpleNamespace(
+        package=pkg, pkg_classes=pc, edges=edges, cochange={}, file={c: c + ".java" for c in pkg},
+        module={c: "m" for c in pkg}, pkg_modules={"a": {"m"}, "b": {"m"}},
+        simple_names={p: {c.rsplit(".", 1)[1] for c in cs} for p, cs in pc.items()},
+        fixed=lambda c: "frozen" if c == "b.B2" else None, affinity=lambda c, p: 0.5)
+
+
+def test_community_detection_moves_a_class_to_its_cluster():
+    from types import SimpleNamespace
+
+    from dsarp.plan.proposers import community_moves
+    xf = SimpleNamespace(tests_of=lambda c: [], type_pkg={})
+    moves = community_moves(_fake_repo(), xf, ["a", "b"])
+    assert {(m["class"], m["to_package"]) for m in moves} == {("a.B1", "b"), ("b.X", "a")}  # B1 with B2, B3; X with A1
+    assert all(m["class"] != "b.B2" for m in moves)                             # anchors never move
+
+
+def test_beam_search_and_lns_find_better_clean_plans():
+    from dsarp.plan.proposers import beam_search, lns_improve
+    C2 = {**_step("C"), "to_package": "z"}
+
+    def ev(ops):
+        names = [o["class"].split(".")[-1] + o["to_package"] for o in ops]
+        b = 0.3 * ("Aq" in names) + 0.2 * ("Cq" in names) + 0.35 * ("Cz" in names)
+        new = 1 if "Bq" in names else 0
+        return {"benefit": b, "score": b - 0.3 * new - 0.02 * len(ops), "new_smell_count": new,
+                "checks": {"status": "ok"}}
+    ok = lambda e: e["score"] > 0 and not e["new_smell_count"]                  # noqa: E731
+    best = beam_search([A, B, C, C2], ev, width=2, depth=3, max_evaluations=40, acceptable=ok)
+    assert sorted(o["class"] + o["to_package"] for o in best) == ["p.Aq", "p.Cz"]
+
+    def master(fixed, free):                     # best clean step per element
+        from dsarp.plan.pareto import conflict_key
+        best = {}
+        for o in free:
+            k = conflict_key(o)
+            if ev([o])["new_smell_count"] == 0 and ev([o])["benefit"] > ev([best[k]])["benefit"] if k in best else \
+                    ev([o])["new_smell_count"] == 0 and ev([o])["benefit"] > 0:
+                best[k] = o
+        return list(best.values())
+    better = lns_improve([A, C], [A, B, C, C2], ev, master, acceptable=ok)
+    assert better is not None and ev(better)["score"] > ev([A, C])["score"]
