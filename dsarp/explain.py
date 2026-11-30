@@ -272,9 +272,15 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
             parts.append(f"tests run {round(100 * conf['coverage'])}% of the lines of the changed classes")
         lines.append(f"- **Confidence:** {conf['level']} ({conf['value']}): " + "; ".join(parts))
     lines.append(f"- **Effect:** {_target_text(group.get('kind', t), sim['target_before'], sim['target_after'])}")
-    if sim["new_smells"]:
+    strict = [x for x in sim["new_smells"] if not x.get("worsened")]
+    worse = [x for x in sim["new_smells"] if x.get("worsened")]
+    if strict:
         lines.append("- **Side effects (new):** " + "; ".join(
-            f"{s['type']} {s.get('central') or ', '.join(s.get('packages', [])[:4])}" for s in sim["new_smells"]))
+            f"{s['type']} {s.get('central') or ', '.join(s.get('packages', [])[:4])}" for s in strict))
+    if worse:
+        lines.append("- **Side effects (existing smells slightly worse):** " + "; ".join(
+            f"{s['type'].replace('_', ' ')} in {s.get('central')} (+{round(100 * (s.get('relative') or 0))}%)"
+            for s in worse))
     if sim["removed_smells"]:
         lines.append(f"- **Other smells removed:** {len(sim['removed_smells'])}")
     rv = group.get("review") or {}

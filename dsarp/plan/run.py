@@ -56,6 +56,7 @@ SUPPORTED = {("cyclic_dependency", "package"), ("unstable_dependency", "package"
              ("scattered_functionality", "package"), ("cyclic_dependency", "class"), ("hub_like_dependency", "class")}
 ORIGINAL = {("cyclic_dependency", "package"), ("unstable_dependency", "package"), ("hub_like_dependency", "package")}
 LARGE_GROUP = 25
+MIN_BENEFIT = 0.05      # a recommended plan removes at least this share of its smell (smaller changes are noise)
 WEIGHTS = {"new_smell": 0.25, "side_removed": 0.05, "cost": 0.30, "cost_scale": 20.0, "made_public": 0.01,
            "api_break": 0.20, "api_scale": 20.0, "risky": 0.15, "uncovered": 0.10}
 # public types and members a recommended plan may break for users of the library (None: no limit);
@@ -130,11 +131,23 @@ def _size(sim, smell_type: str) -> float:
     return 1.0
 
 
+def _elements(sim, smell_type: str) -> float:
+    """Number of whole elements of the smell (for the minimum a plan must remove): dependencies to cut for
+    cycles, less stable packages, classes above the limit; for scattered functionality the packages whose
+    methods use the concern (one method of hundreds is not an element of the design)."""
+    if smell_type.startswith("scattered_functionality"):
+        return float(max(1, len(sim.target_before.get("packages") or {})))
+    return _size(sim, smell_type)
+
+
 def score(plan: Plan, sim, check_summary: dict, smell_type: str, weights: dict | None = None) -> dict:
     w = {**WEIGHTS, **(weights or {})}
     benefit = _benefit(sim, smell_type)
-    new = sum(1.0 if s["type"] != "cyclic_dependency" else min(1.0 + s["size"] / 10, 3.0)
-              for s in sim.new_smells)
+    strict = [s for s in sim.new_smells if not s.get("worsened")]
+    worse = [s for s in sim.new_smells if s.get("worsened")]
+    # a smell that existed already and gets worse costs in proportion to how much worse (at most one new smell)
+    new = sum(1.0 if s["type"] != "cyclic_dependency" else min(1.0 + s.get("size", 0) / 10, 3.0) for s in strict) \
+        + sum(min(float(s.get("relative") or 0), 1.0) for s in worse)
     side = max(len(sim.removed_smells) - (1 if benefit == 1.0 else 0), 0)
     scale = w["cost_scale"] * (1.0 + _size(sim, smell_type) / 5.0)   # bigger smells justify more change
     cost_n = plan.change_cost / (plan.change_cost + scale) if plan.change_cost else 0.0
@@ -145,6 +158,7 @@ def score(plan: Plan, sim, check_summary: dict, smell_type: str, weights: dict |
              - w["api_break"] * api / (api + w["api_scale"]) - w.get("risky", 0) * risky / (risky + 3)
              - w.get("uncovered", 0) * check_summary.get("uncovered", 0))
     return {"score": round(total, 4), "benefit": round(benefit, 4), "new_smells": round(new, 3),
+            "new_smell_count": len(strict), "worsened_smells": len(worse), "smell_size": _elements(sim, smell_type),
             "other_smells_removed": side, "cost_normalised": round(cost_n, 4)}
 
 
@@ -152,8 +166,12 @@ class Planner:
     def __init__(self, model_dir: str | Path, triage_dir: str | Path, backend: str = "auto",
                  time_limit: float = 60.0, log=print, affinity: str | Path | None = None,
                  search: str = "auto", search_time: float = 120.0, llm=None, api_policy: str = "balanced",
-                 max_api_breaks: int | None = -1, compat: str = "stubs", no_widening: bool = False):
+                 max_api_breaks: int | None = -1, compat: str = "stubs", no_widening: bool = False,
+                 pareto: str = "auto", pareto_evals: int = 60, min_benefit: float = MIN_BENEFIT):
         self.log = log
+        if pareto not in ("auto", "always", "never"):
+            raise ValueError("pareto must be auto, always or never")
+        self.pareto, self.pareto_evals, self.min_benefit = pareto, pareto_evals, min_benefit
         self.compat = compat
         self.no_widening = no_widening
         # -1: the default of the API policy; None: no limit
@@ -396,6 +414,9 @@ class Planner:
                         and (best is None or entry["score"] > best[0]):
                     best = (entry["score"], "repaired")
         out["recommended"] = best[1] if best else None
+        self._pareto(out, kind, core, central, ctx)
+        self._choose(out)
+        best = (0, out["recommended"]) if out["recommended"] else None
         if best is None:
             if plans and not any(p.operations for p in plans):
                 out["skipped"] = info.get("why_none") or ("no change that the planner can make reduces the smell "
@@ -468,9 +489,60 @@ class Planner:
                         and (best is None or sc["score"] > best[0]):
                     best = (sc["score"], "search")
         out["recommended"] = best[1] if best else None
-        if best is None and not out.get("skipped") and not out.get("no_plan_reason"):
+        self._pareto(out, t, gf.core, central, None)
+        self._choose(out)
+        if out["recommended"] is None and not out.get("skipped") and not out.get("no_plan_reason"):
             out["no_plan_reason"] = why_rejected(out["plans"])
         return out
+
+    # ------------------------------------------------------------------ Pareto planner (CP-SAT + simulation)
+
+    def _plan_of(self, gid: str, name: str, ops: list[dict], backend: str = "cpsat+simulation") -> Plan:
+        return Plan(gid, name, "feasible", None, round(sum(self._op_cost(o) for o in ops), 3), 0.0, None, 0.0,
+                    backend, {}, list(ops))
+
+    def needed_benefit(self, e: dict) -> float:
+        """At least ``min_benefit`` of the smell, or for a large smell at least one whole element of it."""
+        size = float(e.get("smell_size") or 1)
+        return min(self.min_benefit, 0.75 / size) if size > 1 else self.min_benefit
+
+    def _acceptable(self, e: dict) -> bool:
+        return (e.get("checks") or {}).get("status") != "blocked" \
+            and (e.get("benefit") or 0) >= self.needed_benefit(e) - 1e-9 and (e.get("score") or 0) > 0
+
+    def _choose(self, out: dict) -> None:
+        """The recommended plan: the acceptable plan with the highest score."""
+        ok = [p for p in out["plans"] if p.get("operations") and "score" in p and self._acceptable(p)]
+        best = max(ok, key=lambda p: p["score"]) if ok else None
+        out["recommended"] = best["name"] if best else None
+        if best is not None:
+            out.pop("no_plan_reason", None)
+
+    def _pareto(self, out: dict, kind: str, core: list[str], central: str, ctx: dict | None) -> None:
+        """Clean plans from all steps the planners proposed (see :mod:`.pareto`)."""
+        from .pareto import ParetoPlanner, clean_op
+        if self.pareto == "never":
+            return
+        rec = next((p for p in out["plans"] if p["name"] == out.get("recommended")), None)
+        if self.pareto == "auto" and rec is not None and not rec.get("new_smells") and (rec.get("benefit") or 0) >= 1:
+            return
+        sources = [[clean_op(o) for o in p["operations"]] for p in out["plans"]
+                   if p.get("operations") and (p.get("benefit") or 0) > 0]
+        if not sources:
+            return
+        gid = out["group_id"]
+        pp = ParetoPlanner(lambda ops: self._evaluate(self._plan_of(gid, "pareto", ops), kind, core, central, ctx),
+                           self._op_cost, backend=self.backend, time_limit=min(self.time_limit, 20.0),
+                           max_evaluations=self.pareto_evals)
+        res = pp.run(sources, max_api=self.max_api_breaks, acceptable=self._acceptable)
+        out["pareto"] = res.info
+        known = [[clean_op(o) for o in p.get("operations", [])] for p in out["plans"]]
+        for name, ops, ev in res.plans:
+            if any(_same_ops(ops, k) for k in known):
+                continue
+            entry = {**ev.entry, "name": name, "backend": "cpsat+simulation"}
+            out["plans"].append(entry)
+        self._choose(out)
 
     def _search(self, gf, plans: list[Plan], t: str, central: str) -> tuple[dict | None, dict]:
         from ..search.mcts import Search
@@ -539,6 +611,12 @@ def why_rejected(plans: list[dict]) -> str:
     if not cands:
         return "the plan models found no change that reduces the smell within the rules (no candidate plan)"
     useful = [p for p in cands if (p.get("benefit") or 0) > 0]
+    small = lambda p: (p.get("benefit") or 0) < min(MIN_BENEFIT, 0.75 / max(float(p.get("smell_size") or 1), 1))  # noqa: E731
+    if useful and all(small(p) for p in useful):
+        p = max(useful, key=lambda x: x.get("benefit", 0))
+        return (f"the best of {len(cands)} candidate plans ({p['name']}) removes only "
+                f"{100 * p.get('benefit', 0):.1f}% of the smell (not even one of its "
+                f"{int(p.get('smell_size') or 1)} elements): the operations DSARP can verify only touch its edge")
     if not useful:
         return (f"none of the {len(cands)} candidate plans removes any part of the smell when simulated on the "
                 f"whole repository")
@@ -552,10 +630,15 @@ def why_rejected(plans: list[dict]) -> str:
         notes = [n for o in p["operations"] for n in (o.get("check") or {}).get("notes", [])
                  if (o.get("check") or {}).get("status") == "blocked"]
         parts.append(f"{p['checks']['blocked']} of its steps are blocked" + (f" ({notes[0]})" if notes else ""))
-    new = (p.get("simulation") or {}).get("new_smells") or []
+    new = [n for n in (p.get("simulation") or {}).get("new_smells") or [] if not n.get("worsened")]
     if new:
         kinds = Counter(n.get("type", "?") for n in new)
         parts.append("it would create " + ", ".join(f"{v} new {k.replace('_', ' ')}" for k, v in kinds.items()))
+    worse = [n for n in (p.get("simulation") or {}).get("new_smells") or [] if n.get("worsened")]
+    if worse:
+        parts.append(f"it would make {len(worse)} existing smell(s) worse (e.g. "
+                     f"{worse[0].get('type', '?').replace('_', ' ')} in {worse[0].get('central', '?')}, "
+                     f"+{round(100 * (worse[0].get('relative') or 0))}%)")
     if (p.get("score") or 0) <= 0:
         parts.append(f"its score is {p.get('score')} (benefit {p.get('benefit')}, new smells "
                      f"{p.get('new_smells')}, normalised change cost {p.get('cost_normalised')})")

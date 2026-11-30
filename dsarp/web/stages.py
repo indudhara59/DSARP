@@ -109,6 +109,10 @@ STAGES: tuple[Stage, ...] = (
                           "change (empty = 10 strict, 30 balanced, no limit off; -1 = no limit)"),
                    Option("no_widening", "--no-widening", "bool", False, "never make non-public elements public "
                           "to allow a move"),
+                   Option("pareto", "--pareto", "choice", "auto", "Pareto planner: CP-SAT + simulation, new smells "
+                          "become constraints (auto: when no plan removes the smell cleanly)", ("auto", "always", "never")),
+                   Option("pareto_evals", "--pareto-evals", "int", 60, "simulations per group for the Pareto planner",
+                          minimum=5),
                    Option("compat", "--compat", "choice", "stubs", "deprecated stubs keep moved public classes "
                           "compiling for users (compat.patch)", ("stubs", "none")),
                    Option("explain", "--explain", "bool", True, "also write plans/report.md"),

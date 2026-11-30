@@ -663,7 +663,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                           api_policy=args.api_policy,
                           max_api_breaks=(-1 if args.max_api_breaks is None else
                                           None if args.max_api_breaks < 0 else args.max_api_breaks),
-                          compat=args.compat, no_widening=args.no_widening)
+                          compat=args.compat, no_widening=args.no_widening,
+                          pareto=args.pareto, pareto_evals=args.pareto_evals, min_benefit=args.min_benefit)
         if affinity:
             print(f"  learned affinity: {affinity}")
         types = set(args.types.split(",")) if args.types else None
@@ -750,6 +751,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--max-api-breaks", type=int, help="public types and members a recommended plan may change for "
                     "users of the library (default: 10 with strict, 30 with balanced, no limit with off; "
                     "a negative number: no limit)")
+    pl.add_argument("--pareto", choices=["auto", "always", "never"], default="auto",
+                    help="Pareto planner: CP-SAT chooses steps from all planners, the simulator checks them, steps that "
+                         "create new smells become constraints (auto: when no plan removes the smell cleanly)")
+    pl.add_argument("--pareto-evals", type=int, default=60, help="simulations per group for the Pareto planner")
+    pl.add_argument("--min-benefit", type=float, default=0.05, help="share of its smell a recommended plan removes at "
+                    "least (default 0.05)")
     pl.add_argument("--no-widening", action="store_true", help="never make non-public classes or members public "
                     "to allow a move (moves that need it are not planned)")
     pl.add_argument("--compat", default="stubs", choices=["stubs", "none"],
