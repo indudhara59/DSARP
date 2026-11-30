@@ -447,3 +447,23 @@ def test_every_help_text_renders():
     for a in p._subparsers._group_actions:
         for name, sp in a.choices.items():
             sp.format_help()
+
+
+def test_packaging_only_modules_are_left_out_of_whole_builds(tmp_path):
+    from dsarp.verify.build import _maven, packaging_only_modules
+    r = tmp_path
+    (r / "pom.xml").write_text("<project><artifactId>root</artifactId><modules><module>core</module>"
+                               "<module>bom</module><module>dist</module></modules><profiles><profile>"
+                               "<activation><property><name>withDocs</name></property></activation>"
+                               "<modules><module>docs</module></modules></profile></profiles></project>")
+    for m, extra in (("core", "<dependencies><dependency><artifactId>bom</artifactId></dependency></dependencies>"),
+                     ("bom", ""), ("dist", ""), ("docs", "")):
+        (r / m).mkdir()
+        (r / m / "pom.xml").write_text(f"<project><parent><artifactId>root</artifactId></parent>"
+                                       f"<artifactId>{m}-art</artifactId>{extra.replace('bom<', 'bom-art<')}</project>")
+    (r / "core" / "src").mkdir()
+    (r / "core" / "src" / "A.java").write_text("class A {}")
+    # core has code, bom is used by core, docs is only built in an inactive profile: only dist is left out
+    assert packaging_only_modules(r) == ["dist"]
+    assert _maven(r, offline=True, whole=True)[-2:] == ["-pl", "!dist"]
+    assert "-pl" not in _maven(r, offline=True)
