@@ -467,3 +467,21 @@ def test_packaging_only_modules_are_left_out_of_whole_builds(tmp_path):
     assert packaging_only_modules(r) == ["dist"]
     assert _maven(r, offline=True, whole=True)[-2:] == ["-pl", "!dist"]
     assert "-pl" not in _maven(r, offline=True)
+
+
+def test_a_module_whose_tests_are_all_excluded_keeps_the_baseline_complete(suite, tmp_path):
+    from dsarp.verify import baseline as bsl
+    it = suite / "c" / "src" / "test" / "java" / "it"
+    it.mkdir(parents=True)
+    (it / "PostTest.java").write_text("class PostTest {}")
+    # the build compiles c's test classes, but c's configuration excludes them from the unit test run
+    (suite / "mvnw.real").write_text((suite / "mvnw").read_text())
+    (suite / "mvnw.real").chmod(0o755)
+    (suite / "mvnw").write_text('#!/bin/sh\nmkdir -p c/target/test-classes/it && printf x > '
+                                'c/target/test-classes/it/PostTest.class\nexec ./mvnw.real "$@"\n')
+    r = bsl.run(suite, tmp_path / "out", "maven", timeout=60, log=lambda *_: None)
+    assert r["complete"], r["reasons"]
+    assert r["modules_without_unit_tests"] == ["c"] and r["missing_modules"] == []
+    (suite / "SKIPB").write_text("")                                     # b's tests did not run and b has no classes
+    r = bsl.run(suite, tmp_path / "out2", "maven", timeout=60, log=lambda *_: None)
+    assert not r["complete"] and r["missing_modules"] == ["b"]
