@@ -18,9 +18,9 @@ from dsarp.verify.workspace import Workspace
 needs_git = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
 FAKE_MVN = """#!/bin/sh
-# stands in for Maven: test-compile fails when BROKEN exists; test writes a Surefire report
+# stands in for Maven: the build (package -DskipTests) fails when BROKEN exists; a test run writes a Surefire report
 case " $* " in
-  *" test-compile "*) [ -f BROKEN ] && { echo "[ERROR] cannot find symbol"; exit 1; }; mkdir -p target/classes; exit 0 ;;
+  *" -DskipTests "*) [ -f BROKEN ] && { echo "[ERROR] cannot find symbol"; exit 1; }; mkdir -p target/classes; exit 0 ;;
 esac
 [ -f SLOW ] && sleep 5
 mkdir -p target/surefire-reports
@@ -243,7 +243,7 @@ def test_combined_plan_selection_is_exact():
 FAKE_SUITE = """#!/bin/sh
 # full suite: module a (Ok passes, Flaky fails the first time, Bad always fails), module b (skipped if SKIPB)
 case " $* " in
-  *" test-compile "*) [ -f BROKEN ] && exit 1; exit 0 ;;
+  *" -DskipTests "*) [ -f BROKEN ] && exit 1; exit 0 ;;
 esac
 report() { mkdir -p "$1/target/surefire-reports"; cat > "$1/target/surefire-reports/TEST-$2.xml"; }
 case "$*" in

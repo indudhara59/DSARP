@@ -106,7 +106,12 @@ def detect_tool(repo: Path, tool: str = "auto") -> str | None:
 REPORT_DIRS = ("target/surefire-reports", "target/failsafe-reports", "build/test-results")
 SKIP_CHECKS = ["-Drat.skip=true", "-Dcheckstyle.skip=true", "-Denforcer.skip=true", "-Djacoco.skip=true",
                "-Dspotbugs.skip=true", "-Dforbiddenapis.skip=true", "-Dmaven.javadoc.skip=true",
-               "-Dlicense.skip=true", "-Danimal.sniffer.skip=true", "-Dspotless.check.skip=true"]
+               "-Dlicense.skip=true", "-Danimal.sniffer.skip=true", "-Dspotless.check.skip=true",
+               "-Dmaven.source.skip=true", "-Dgpg.skip=true", "-Dassembly.skipAssembly=true", "-Dcyclonedx.skip=true"]
+# Maven phase for building: ``package`` (not ``test-compile``/``test``), because some modules produce their jar only
+# when packaging (e.g. a jar transformed or shaded by a plugin, with no sources of its own); modules that depend on
+# it in the same build would not compile otherwise. ``-DskipTests`` still compiles the tests.
+MAVEN_BUILD = "package"
 
 
 OUTPUT_DIRS = ("target/classes", "target/test-classes", "build/classes")
@@ -202,8 +207,8 @@ def build(repo: str | Path, modules: list[str], tests: list[str], tool: str = "a
     mods = sorted({m for m in modules if m and m != "."})
     if tool == "maven":
         base = _maven(repo, offline) + (["-pl", ",".join(mods), "-am"] if mods else [])
-        compile_cmd = base + ["test-compile"] + SKIP_CHECKS
-        test_cmd = base + ["test", "-Dtest=" + ",".join(simple), "-Dsurefire.failIfNoSpecifiedTests=false",
+        compile_cmd = base + [MAVEN_BUILD, "-DskipTests"] + SKIP_CHECKS
+        test_cmd = base + [MAVEN_BUILD, "-Dtest=" + ",".join(simple), "-Dsurefire.failIfNoSpecifiedTests=false",
                            "-DfailIfNoTests=false", "-Dsurefire.timeout=600"] + SKIP_CHECKS
     else:
         g = _gradle(repo, offline)
@@ -246,8 +251,8 @@ def prepare(repo: str | Path, tool: str = "auto", timeout: int = 7200) -> BuildR
         base = _maven(repo, offline=False)
         from .baseline import jacoco_goals
         agent, report = jacoco_goals()
-        steps = [base + ["test-compile"] + SKIP_CHECKS,
-                 base + [agent, "test", report, "-Dtest=DsarpNoSuchTest", "-Dsurefire.failIfNoSpecifiedTests=false",
+        steps = [base + [MAVEN_BUILD, "-DskipTests"] + SKIP_CHECKS,
+                 base + [agent, MAVEN_BUILD, report, "-Dtest=DsarpNoSuchTest", "-Dsurefire.failIfNoSpecifiedTests=false",
                          "-DfailIfNoTests=false"] + SKIP_CHECKS]
     else:
         exe = "./gradlew" if (repo / "gradlew").exists() else (shutil.which("gradle") or "gradle")
