@@ -137,8 +137,10 @@ class RepoFacts:
                 m[col] = _flag(m[col])
         m["callers"] = pd.to_numeric(m["callers"], errors="coerce").fillna(0).astype(int)
         m["test_callers"] = pd.to_numeric(m["test_callers"], errors="coerce").fillna(0).astype(int)
+        if "final" not in m.columns:
+            m["final"] = False
         member_info = m.drop_duplicates("member").set_index("member")[["kind", "owner", "visibility", "static", "deprecated", "override",
-                                              "callers", "test_callers", "api", "protected"]].to_dict("index")
+                                              "callers", "test_callers", "api", "protected", "final"]].to_dict("index")
         co: dict[str, dict[str, int]] = defaultdict(dict)
         for a, b, n in zip(model.cochange["file_a"], model.cochange["file_b"],
                            pd.to_numeric(model.cochange["count"], errors="coerce").fillna(0).astype(int)):

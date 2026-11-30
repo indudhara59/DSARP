@@ -64,6 +64,11 @@ class Checker:
         self.files = dict(zip(t["type"], t["file"]))
         self.type_pkg = dict(zip(t["type"], t["package"]))
         self.type_vis = dict(zip(t["type"], t["visibility"]))
+        a = rf.model.deps
+        a = a[a["kind"] == "annotation"]
+        self.annotations: dict[str, set[str]] = defaultdict(set)
+        for src, tgt in zip(a["source_type"], a["target"]):
+            self.annotations[top.get(src, src)].add(str(tgt))
         w = rf.model.wiring
         self.wiring: dict[str, list[dict]] = defaultdict(list)
         if len(w):
@@ -239,6 +244,40 @@ class Checker:
                           "file": self.files.get(o["client"], "")})
         if self.rf.api.get(o["client"]):
             chk.warn("client is public API: changing parameter or return types is an API change")
+        self._injection(o, chk)
+
+    def _injection(self, o: dict, chk: OpCheck) -> None:
+        """Dependency injection: if the client receives the provider from a container (``@Inject``,
+        ``@Autowired``, ``@Resource`` on a field, constructor or setter of the provider's type), the
+        injection point would ask for the new interface. Containers that scan for beans by type (Spring,
+        CDI: the provider carries a stereotype such as ``@Component`` or ``@ApplicationScoped``) supply the
+        single implementation; a container configured explicitly with the provider (XML ``<bean>``, a
+        module, a services file) or without any marker has no binding for the interface and fails at run
+        time, so the step is blocked."""
+        client, provider = o["client"], o["provider"]
+        inject = sorted(a for a in self.annotations.get(client, ()) if a.rsplit(".", 1)[-1] in INJECT_ANNOTATIONS)
+        if not inject:
+            return
+        rows = self.by_source.get(client)
+        holds = rows is not None and len(rows[(rows["tt"] == provider) & rows["kind"].isin(["field_type", "param_type"])])
+        if not holds:
+            return
+        scanned = sorted(a for a in self.annotations.get(provider, ()) if a.rsplit(".", 1)[-1] in BEAN_STEREOTYPES)
+        configured = self.wiring.get(provider, [])
+        if scanned and not configured:
+            chk.warn(f"{client.rsplit('.', 1)[-1]} gets {provider.rsplit('.', 1)[-1]} by injection "
+                     f"(@{inject[0].rsplit('.', 1)[-1]}); the container finds beans by type "
+                     f"(@{scanned[0].rsplit('.', 1)[-1]}) and supplies the only implementation of the interface")
+            return
+        where = f" (configured in {configured[0]['file']})" if configured else ""
+        chk.block(f"{client.rsplit('.', 1)[-1]} receives {provider.rsplit('.', 1)[-1]} by dependency injection "
+                  f"(@{inject[0].rsplit('.', 1)[-1]}){where}: the container supplies {provider.rsplit('.', 1)[-1]}, "
+                  f"not an interface, so the injection point would have no binding at run time")
+
+
+INJECT_ANNOTATIONS = {"Inject", "Autowired", "Resource", "EJB"}
+BEAN_STEREOTYPES = {"Component", "Service", "Repository", "Controller", "RestController", "Configuration",
+                    "Named", "ApplicationScoped", "RequestScoped", "SessionScoped", "Dependent", "Singleton"}
 
 
 def _move_member_check(self, o: dict, chk: OpCheck, after: dict[str, str]) -> None:
@@ -247,7 +286,13 @@ def _move_member_check(self, o: dict, chk: OpCheck, after: dict[str, str]) -> No
     members = o.get("members", [o["member"]])
     if rf.protected.get(src) or rf.protected.get(dst):
         chk.block("class is protected by the configuration")
-    if rf.kind.get(dst) != "class":
+    if o.get("new_class"):
+        if dst in rf.kind or dst.rsplit(".", 1)[-1] in rf.simple_names.get(rf.package.get(src, ""), set()):
+            chk.block(f"{dst} already exists")
+        chk.edits.append({"edit": "create_class", "class": dst, "package": o.get("to_package", "")})
+        if o.get("keep_alias"):
+            chk.edits.append({"edit": "deprecated_alias", "in": src, "members": o.get("members", [])})
+    elif rf.kind.get(dst) != "class":
         chk.block(f"{dst} is not a class")
     for m in members:
         info = rf.member_info.get(m)
@@ -259,7 +304,7 @@ def _move_member_check(self, o: dict, chk: OpCheck, after: dict[str, str]) -> No
             if movable_instance(rf, src, m, dst) is None:
                 chk.block(f"{m.split('#')[1]} cannot move to {dst.rsplit('.', 1)[-1]} (it uses state of its class, "
                           "is overridden or is called inside it)")
-        if info["api"]:
+        if info["api"] and not o.get("keep_alias"):
             chk.warn(f"{m.split('#')[1]} is public API: keep a deprecated delegate in {src} for one release")
     if rf.package.get(src) != rf.package.get(dst) and any(
             rf.member_info.get(m, {}).get("visibility") != "public" for m in members):

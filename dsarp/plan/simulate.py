@@ -57,6 +57,9 @@ def apply(rf: RepoFacts, ops: list[dict], state: State | None = None) -> State:
     st = state or initial_state(rf)
     st = State(dict(st.package), set(st.edges), dict(st.interfaces))
     moves = {m: o["to_class"] for o in ops if o["op"] == "move_member" for m in o.get("members", [o["member"]])}
+    for o in ops:                                   # new classes (constants holders) live next to their owner
+        if o["op"] == "move_member" and o.get("new_class"):
+            st.interfaces[o["to_class"]] = o.get("to_package") or rf.package.get(o["from_class"], "")
     if moves:
         from .classlevel import apply_member_moves
         st.edges = apply_member_moves(rf, st.edges, moves)
