@@ -10,6 +10,7 @@ after the dependencies were downloaded once on a login node
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -172,12 +173,67 @@ def _run(cmd: list[str], repo: Path, timeout: int, env: dict | None = None) -> t
         return False, str(e), True
 
 
-def _maven(repo: Path, offline: bool) -> list[str]:
+def _maven(repo: Path, offline: bool, whole: bool = False) -> list[str]:
+    """Maven command; ``whole``: a build of the whole project, without its packaging-only modules."""
     exe = "./mvnw" if (repo / "mvnw").exists() else (shutil.which("mvn") or "mvn")
     cmd = [exe, "-B", "-q"] + (["-o"] if offline else [])
     if os.environ.get("DSARP_MAVEN_REPO"):
         cmd.append(f"-Dmaven.repo.local={os.environ['DSARP_MAVEN_REPO']}")
+    if whole:
+        skip = packaging_only_modules(repo)
+        if skip:
+            cmd += ["-pl", ",".join("!" + m for m in skip)]
     return cmd
+
+
+def packaging_only_modules(repo: Path) -> list[str]:
+    """Maven modules that only package or distribute the project: no Java code of their own, no sub-modules,
+    and no other module refers to them (as dependency, parent or import). Such modules (distributions,
+    assemblies, documentation bundles) often download things or need tools while packaging; a build that
+    checks the code does not need them, so whole-project builds leave them out (``-pl !module``)."""
+    repo = Path(repo)
+    poms = [p for p in repo.rglob("pom.xml") if not (set(p.relative_to(repo).parts[:-1]) & SKIP_PARTS)]
+    texts = {p: _read(p) for p in poms}
+    out = []
+    for p, text in texts.items():
+        d = p.parent
+        if d == repo or re.search(r"<modules>", text):
+            continue
+        body = re.sub(r"<parent>.*?</parent>", "", text, flags=re.S)
+        m = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", body)
+        if not m:
+            continue
+        art = m.group(1)
+        if any(True for f in d.rglob("*.java") if not (set(f.relative_to(d).parts) & SKIP_PARTS)):
+            continue
+        tag = re.compile(r"<artifactId>\s*" + re.escape(art) + r"\s*</artifactId>")
+        if any(q != p and tag.search(t) for q, t in texts.items()):
+            continue
+        if not _in_default_reactor(texts.get(d.parent / "pom.xml", ""), d.name):
+            continue                       # excluding a module that is not built would make Maven 3 fail
+        out.append(d.relative_to(repo).as_posix())
+    return sorted(out)
+
+
+def _in_default_reactor(parent_pom: str, name: str) -> bool:
+    """Is module ``name`` built by default: listed in ``<modules>`` outside profiles, or in a profile that is
+    active by default (``activeByDefault`` or activated by the absence of a property)?"""
+    mod = re.compile(r"<module>\s*" + re.escape(name) + r"\s*</module>")
+    outside = re.sub(r"<profiles>.*?</profiles>", "", parent_pom, flags=re.S)
+    if mod.search(outside):
+        return True
+    for prof in re.findall(r"<profile>(.*?)</profile>", parent_pom, flags=re.S):
+        if mod.search(prof) and (re.search(r"<activeByDefault>\s*true", prof)
+                                 or re.search(r"<property>\s*<name>\s*!", prof)):
+            return True
+    return False
+
+
+def _read(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace")
+    except OSError:
+        return ""
 
 
 def _gradle(repo: Path, offline: bool) -> list[str]:
@@ -248,7 +304,7 @@ def prepare(repo: str | Path, tool: str = "auto", timeout: int = 7200) -> BuildR
     if tool is None:
         return BuildResult("none", False, [], 0.0, error="no pom.xml or Gradle build found")
     if tool == "maven":
-        base = _maven(repo, offline=False)
+        base = _maven(repo, offline=False, whole=True)
         from .baseline import jacoco_goals
         agent, report = jacoco_goals()
         steps = [base + [MAVEN_BUILD, "-DskipTests"] + SKIP_CHECKS,

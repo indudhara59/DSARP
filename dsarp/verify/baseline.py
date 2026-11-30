@@ -127,7 +127,7 @@ def run(repo: str | Path, out_dir: str | Path, tool: str = "auto", timeout: int 
         return _write(res, out_dir, t0)
     bld._clear_reports(repo)
     if tool == "maven":
-        base = bld._maven(repo, offline=bld.offline_default())
+        base = bld._maven(repo, offline=bld.offline_default(), whole=True)
         compile_cmd = base + [bld.MAVEN_BUILD, "-DskipTests"] + bld.SKIP_CHECKS
         agent, report = jacoco_goals()
         test_cmd = base + ["-fae"] + ([agent] if coverage else []) + [bld.MAVEN_BUILD] + ([report] if coverage else []) + [
@@ -191,7 +191,7 @@ def rerun(repo: Path, tests: list[str], tool: str, env=None, timeout: int = 3600
     bld._clear_reports(repo, outputs=False)
     if tool == "maven":
         sel = ",".join(sorted({t.replace("#", "#") for t in tests}))
-        cmd = bld._maven(repo, offline=bld.offline_default()) + [
+        cmd = bld._maven(repo, offline=bld.offline_default(), whole=True) + [
             "-fae", bld.MAVEN_BUILD, f"-Dtest={sel}", "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false"] \
             + bld.SKIP_CHECKS
     else:
