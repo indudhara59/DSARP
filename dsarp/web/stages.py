@@ -113,6 +113,12 @@ STAGES: tuple[Stage, ...] = (
                           "become constraints (auto: when no plan removes the smell cleanly)", ("auto", "always", "never")),
                    Option("pareto_evals", "--pareto-evals", "int", 60, "simulations per group for the Pareto planner",
                           minimum=5),
+                   Option("min_benefit", "--min-benefit", "float", 0.05, "share of its smell a recommended plan "
+                          "removes at least (or one whole element of a large smell)"),
+                   Option("relax", "--relax", "choice", "auto", "for groups without a plan: the smallest set of "
+                          "rules that would have to be relaxed", ("auto", "never")),
+                   Option("joint", "--joint", "choice", "auto", "plan groups that share elements together",
+                          ("auto", "never")),
                    Option("compat", "--compat", "choice", "stubs", "deprecated stubs keep moved public classes "
                           "compiling for users (compat.patch)", ("stubs", "none")),
                    Option("explain", "--explain", "bool", True, "also write plans/report.md"),

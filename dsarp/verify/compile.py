@@ -145,11 +145,10 @@ def package_graph(res: CompileResult, production_files: set[str]) -> tuple[nx.Di
             w[(pa, pb)] += 1
     for (a, b), n in w.items():
         g.add_edge(a, b, weight=n, class_edges=n)
-    nested = Counter(top.values())
-    counts = Counter()
-    for x, n in nested.items():
-        if x in pkg:
-            counts[pkg[x]] += n
+    # classes per package as the planner and Designite count them for god components: production and test
+    # classes of the package, nested classes included (the graph itself is production code only)
+    ta = res.types
+    counts = Counter(p for p in ta["package"] if p in g)
     return g, dict(counts)
 
 

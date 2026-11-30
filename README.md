@@ -778,6 +778,73 @@ the steps after which the code compiles (steps in between go in together).
 The compatibility stubs (`compat.patch`) come after the last step
 (`--no-step-patches` to skip).
 
+### 7d4. More recommendations: Pareto planner, new operations, relaxations (version 0.16)
+
+Every addition only *proposes* steps; the simulation, the static checks and the
+project's build and tests still decide. Nothing here is specific to one
+repository, and no evolutionary algorithm is used (NSGA-II stays a comparison
+baseline in `dsarp evaluate`).
+
+**Pareto planner (CP-SAT + simulation, logic-based Benders).** The steps of all
+candidate plans of a group form a pool. Each step is simulated alone; steps
+that are blocked or create a new smell on their own are left out. CP-SAT (or
+HiGHS) then chooses a set of steps (most benefit, then least change; or least
+change for a benefit target); the set is simulated on the whole repository,
+and if it creates a new smell, the smallest culprit subset (delta debugging on
+the simulator) becomes a constraint "not all of these together" and the
+solver chooses again. Three clean plans come out: `pareto_max`, `pareto_mid`
+(at most half the change) and `pareto_min` (smallest clean change).
+`--pareto auto|always|never`, `--pareto-evals` (simulations per group, 60).
+
+**New versus worse.** A smell that already existed and gets slightly worse
+(e.g. a feature concentration whose LCC rises from 0.306 to 0.321) is no
+longer counted as a new smell; it costs in proportion to how much worse it
+gets. Truly new smells are unchanged.
+
+**Minimum benefit.** A recommended plan removes at least 5 % of its smell, or
+for a large smell at least one whole element of it (a dependency to cut, a
+package of a scattered concern) (`--min-benefit`).
+
+**New operations and checks.**
+- *Constants holder*: constants that both sides of a dependency use move into
+  a new class next to their owner (`<Owner>Constants`), which depends on
+  nothing; the dependency disappears instead of turning around. Public
+  constants keep a `@Deprecated` alias in the owner (no API break).
+- *Injection-aware inversion*: an extracted interface at a dependency
+  injection point (`@Inject`, `@Autowired`, `@Resource`) is allowed only when
+  the container finds beans by type (the provider carries `@Component`,
+  `@ApplicationScoped`, ...); a container configured explicitly with the
+  provider (XML `<bean>`, modules) would have no binding for the interface, so
+  the step is blocked with that reason.
+- *Javadoc-safe import removal*: references such as `{@link Name}` to a class
+  whose import is removed are written with the qualified name.
+
+**More planners on the same pool.** Community detection (Louvain modularity on
+the dependency and co-change graph of the group's packages, classes that must
+stay as anchors) proposes regrouping moves; beam search builds plans step by
+step; large neighbourhood search frees the steps of one package at a time and
+lets the exact master re-choose them.
+
+**Joint planning.** Groups of the same smell type that share elements and have
+no plan are planned together; a joint plan is offered to every group it helps
+(`--joint`).
+
+**Relaxation analysis.** For a group that still has no plan, DSARP finds the
+smallest sets of its rules that would have to be relaxed (minimum benefit,
+side effects, API limit, safety rules, moving widely used API with stubs) and
+shows the plan each would allow, as a *conditional* plan that is never
+recommended (`--relax`). Lessons from failed verifications are never relaxed.
+
+**Consistent god-component count.** Verification now counts the classes of a
+package like the planner and Designite (production and test classes, nested
+included), so a package that was already a god component is not reported as a
+new one.
+
+On the Struts study commit (20 groups), the share of groups with a
+recommendation rose from 3 to 13; every recommended plan is simulated without
+new smells, and the plans checked on the code compile and match the
+simulation.
+
 ### 7e. Sensitivity of the recommendations
 
 ```bash
@@ -978,6 +1045,8 @@ Detector output of the study repositories is not stored in this repository.
     and repair loop, frozen plans, evidence levels, statistics with a placebo.
 12. **Phase B, measured evidence** (0.15): bytecode alignment (jdeps), JaCoCo coverage, japicmp on accepted
     fixes, confidence per plan and step, step-wise patches.
+13. **Phase C, more recommendations** (0.16): Pareto planner (CP-SAT + simulation cuts), constants holder,
+    injection-aware inversion, community detection, beam search, LNS, joint planning, relaxation analysis.
 
 ## Limitations and threats to validity
 
