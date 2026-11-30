@@ -188,7 +188,9 @@ def build(results: str | Path) -> str:
                    "smell before → after (verified)": (f"{_brief(v.get('target_before'))} → "
                                                        f"{_brief(v.get('target_after'))}") if v.get("target_after") else "",
                    "reason": (v.get("why_not_accepted", "") if v else "") if name else
-                   (g.get("skipped") or g.get("no_plan_reason") or "")})
+                   ((g.get("skipped") or g.get("no_plan_reason") or "")
+                    + ("; " + (g.get("relaxation") or {}).get("text", "") if (g.get("relaxation") or {}).get("found")
+                       else ""))})
     parts.append(_table(pd.DataFrame(ov)))
     if report_md:
         parts.append("<h2>Plans step by step</h2>")

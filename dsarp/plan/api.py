@@ -79,6 +79,8 @@ class ApiIndex:
                     if self.type_api.get(ty):
                         types.add(ty)
                         members.update(self.members_of.get(ty, []))
+            elif k == "move_member" and o.get("keep_alias"):
+                continue                                   # a deprecated alias keeps the old name
             elif k in ("move_member", "delete_member"):
                 for mem in o.get("members") or [o.get("member")]:
                     if mem and self.member_api.get(mem):

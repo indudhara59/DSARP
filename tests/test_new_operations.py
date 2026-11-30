@@ -365,3 +365,83 @@ def test_parallel_requests_keep_the_order():
     out = list(parallel(lambda x: (_t.sleep(0.01 * (5 - x)), x)[1], list(range(5)), workers=4))
     assert out == [0, 1, 2, 3, 4]
     assert list(parallel(lambda x: x * 2, [1, 2], workers=1)) == [2, 4]
+
+
+# ---------------------------------------------------------------- Phase C: constants holder, injection, Javadoc
+
+def make_keys(root: Path) -> None:
+    # Store calls Reader; Reader only uses a constant of Store, which Store uses itself:
+    # moving the constant to Reader would only turn the dependency around, a holder class removes it
+    _java(root, "com.k", "Store", '    /** The key. */\n    public static final String KEY = "store.key";\n'
+          "    public String load() { return new Reader().read() + KEY; }")
+    _java(root, "com.k", "Reader", '    public String read() { return "v:" + Store.KEY; }')
+    _java(root, "com.k", "App", "    public String run() { return new Store().load() + Store.KEY; }")
+
+
+@pytest.fixture(scope="module")
+def keys(tmp_path_factory):
+    if not shutil.which("javac"):
+        pytest.skip("needs a JDK (javac)")
+    return build_project(tmp_path_factory.mktemp("keys"), make_keys, [
+        {"smell_id": "k:1", "type": "cyclic_dependency", "level": "class", "members": ["com.k.Store", "com.k.Reader"],
+         "central": ""}])
+
+
+@needs_jdk
+def test_constants_move_to_a_new_holder_and_the_cycle_disappears(keys):
+    from dsarp.plan.classlevel import candidates, holder_name
+    from dsarp.verify.run import Verifier
+    repo, res = keys
+    p = Planner(res / "model", res / "triage", backend="highs", time_limit=20, max_api_breaks=None, log=lambda *_: None)
+    assert holder_name(p.rf, "com.k.Store") == "com.k.StoreConstants"
+    cands = candidates(p.rf, [("com.k.Reader", "com.k.Store")], set(p.rf.edges))
+    hold = [c for c in cands if c.key.startswith("holder:")]
+    assert hold and hold[0].ops[0]["to_class"] == "com.k.StoreConstants" and hold[0].ops[0]["keep_alias"]
+    row = next(r for _, r in p.groups.iterrows() if kind_of(r["type"], r["level"]) == "cyclic_dependency:class")
+    out = p.plan_group(row)
+    plan = next(x for x in out["plans"] if any(o.get("new_class") for o in x.get("operations", [])))
+    assert plan["benefit"] == 1.0 and not plan.get("new_smell_count")
+    assert (plan["checks"] or {}).get("api_breaks", 0) == 0            # the deprecated alias keeps the old name
+    r = Verifier(res, repo, log=lambda *_: None, compat="none").verify_plan(out, plan)
+    assert r["compiles"] and r["target_removed"], r.get("new_errors_codes")
+    patch = (res / "verify" / out["group_id"] / "plan.patch").read_text()
+    assert "public final class StoreConstants" in patch and "StoreConstants.KEY" in patch
+    assert "@Deprecated" in patch and "String KEY = StoreConstants.KEY;" in patch
+
+
+def test_imports_used_only_in_javadoc_become_qualified_references():
+    from dsarp.verify.rewrite import _qualify_doc_references
+    lines = ["import a.b.Thing;", "/**", " * Uses {@link Thing} and {@linkplain Thing#run() run}.", " * @see Thing",
+             " */", "class X { Thing2 t; String s = \"Thing\"; }"]
+    out = _qualify_doc_references(lines, "a.b.Thing")
+    assert out[2] == " * Uses {@link a.b.Thing} and {@linkplain a.b.Thing#run() run}."
+    assert out[3] == " * @see a.b.Thing" and out[5] == lines[5]
+
+
+def make_injected(root: Path) -> None:
+    for pkg, name, body in (("com.i.inject", "Inject", ""), ("com.i.inject", "Component", "")):
+        d = root / "src/main/java" / pkg.replace(".", "/")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{name}.java").write_text(f"package {pkg};\npublic @interface {name} {{}}\n")
+    _java(root, "com.i.util", "Helper", "    public String help(String s) { return s + com.i.core.Core.NAME; }")
+    _java(root, "com.i.core", "Core", '    public static final String NAME = "core";\n    private Helper helper;\n'
+          "    @Inject\n    public void setHelper(Helper helper) { this.helper = helper; }\n"
+          "    public String run() { return helper.help(\"x\"); }",
+          imports="import com.i.inject.Inject;\nimport com.i.util.Helper;")
+
+
+@needs_jdk
+def test_inversion_at_an_injection_point_is_blocked_unless_the_container_scans(tmp_path):
+    from dsarp.plan.checks import Checker
+    repo, res = build_project(tmp_path, make_injected, [
+        {"smell_id": "i:1", "type": "cyclic_dependency", "level": "package",
+         "members": ["com.i.core", "com.i.util"], "central": ""}])
+    p = Planner(res / "model", res / "triage", backend="highs", time_limit=20, max_api_breaks=None, log=lambda *_: None)
+    op = {"op": "extract_interface", "client": "com.i.core.Core", "provider": "com.i.util.Helper",
+          "methods": ["com.i.util.Helper#help(java.lang.String)"], "interface_package": "com.i.core"}
+    chk = Checker(p.rf).check([op], {})[0]
+    assert chk.status == "blocked" and "dependency injection" in chk.notes[-1]
+    ck = Checker(p.rf)
+    ck.annotations["com.i.util.Helper"].add("com.i.inject.Component")     # a bean found by scanning
+    chk = ck.check([op], {})[0]
+    assert chk.status != "blocked" and any("finds beans by type" in n for n in chk.notes)

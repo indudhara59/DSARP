@@ -57,6 +57,9 @@ def apply(rf: RepoFacts, ops: list[dict], state: State | None = None) -> State:
     st = state or initial_state(rf)
     st = State(dict(st.package), set(st.edges), dict(st.interfaces))
     moves = {m: o["to_class"] for o in ops if o["op"] == "move_member" for m in o.get("members", [o["member"]])}
+    for o in ops:                                   # new classes (constants holders) live next to their owner
+        if o["op"] == "move_member" and o.get("new_class"):
+            st.interfaces[o["to_class"]] = o.get("to_package") or rf.package.get(o["from_class"], "")
     if moves:
         from .classlevel import apply_member_moves
         st.edges = apply_member_moves(rf, st.edges, moves)
@@ -266,8 +269,12 @@ class Simulator:
             if not b["present"] or a["lcc"] > b["lcc"] + 1e-9:
                 if kind == "feature_concentration" and p == (ops[0].get("from_package") if ops else None):
                     continue                      # the target itself is measured as the target
-                out.append({"type": "feature_concentration", "central": p,
-                            "metrics": {"lcc": a["lcc"], "before": b["lcc"] if b["classes"] else None}})
+                entry = {"type": "feature_concentration", "central": p,
+                         "metrics": {"lcc": a["lcc"], "before": b["lcc"] if b["classes"] else None}}
+                if b["present"]:                      # it was a feature concentration already: worse, not new
+                    entry["worsened"] = True
+                    entry["relative"] = round((a["lcc"] - b["lcc"]) / max(b["lcc"], 1e-9), 4)
+                out.append(entry)
         return out
 
     def _new_class_cycles(self, snap, ops: list[dict]) -> list[dict]:

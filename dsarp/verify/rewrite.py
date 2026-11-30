@@ -188,6 +188,7 @@ class Rewriter:
                 lines[i] = self._make_public(lines[i])
             elif op[0] == "remove_import":
                 lines = [ln for ln in lines if not re.match(r"\s*import\s+" + re.escape(op[2]) + r"\s*;", ln)]
+                lines = _qualify_doc_references(lines, op[2])
         if any(op[0] == "delete" for op in ops):
             lines = _drop_unused_imports(lines)       # the deleted code may have been the only user
         self._write(path, lines)
@@ -295,6 +296,16 @@ class Rewriter:
     # ------------------------------------------------------------------ apply
 
     def apply(self, repo: str | Path, ops: list[dict], checks: list[dict] | None = None) -> ApplyResult:
+        """Apply the plan; the rewriter's view of the code is restored afterwards (new classes a plan
+        creates belong to that working copy only)."""
+        saved = (dict(self.type_file), dict(self.type_pkg), dict(self.top), dict(self.file_root),
+                 dict(self.file_pkg), list(self.java_files))
+        try:
+            return self._apply(repo, ops, checks)
+        finally:
+            (self.type_file, self.type_pkg, self.top, self.file_root, self.file_pkg, self.java_files) = saved
+
+    def _apply(self, repo: str | Path, ops: list[dict], checks: list[dict] | None = None) -> ApplyResult:
         repo = Path(repo)
         res = ApplyResult()
         edits: dict[str, list] = defaultdict(list)
@@ -410,7 +421,48 @@ class Rewriter:
             first -= 1
         return first, last
 
+    def _new_holder(self, repo: Path, op: dict, res: ApplyResult) -> None:
+        """Create the (empty) constants class a ``new_class`` member move pastes into."""
+        src, dst = op["from_class"], op["to_class"]
+        sf = self.type_file.get(src)
+        if not sf or (dst in self.type_file and (repo / self.type_file[dst]).exists()):
+            return
+        pkg, simple = dst.rsplit(".", 1)
+        path = posixpath.join(posixpath.dirname(sf), simple + ".java")
+        body = [f"package {pkg};", "", f"/** Constants shared by {src.rsplit('.', 1)[-1]} and its users "
+                f"(moved here so that they no longer depend on each other). */",
+                f"public final class {simple} {{", "", f"    private {simple}() {{", "    }", "}", ""]
+        self._write(repo / path, body)
+        res.created.append(path)
+        res.created_types.append(dst)
+        self.type_file[dst], self.type_pkg[dst], self.top[dst] = path, pkg, dst
+        self.file_root[path] = self.file_root.get(sf, "")
+        self.file_pkg[path] = pkg
+        if path not in self.java_files:
+            self.java_files = list(self.java_files) + [path]
+
+    def _aliases(self, repo: Path, op: dict, decl_blocks: list[list[str]]) -> None:
+        """Deprecated aliases in the old owner for public constants that moved to a holder class."""
+        src, dst = op["from_class"], op["to_class"]
+        sf = self.type_file.get(src)
+        d_simple = dst.rsplit(".", 1)[-1]
+        alias = []
+        for blk in decl_blocks:
+            for ln in blk:
+                m = re.match(r"\s*((?:public|protected)\s+(?:static\s+final|final\s+static)\s+)([\w<>\[\],.? ]+?)\s+(\w+)\s*=", ln)
+                if m:
+                    alias += ["", "    /** @deprecated moved to {@link " + d_simple + "#" + m.group(3) + "}. */",
+                              "    @Deprecated", f"    {m.group(1)}{m.group(2)} {m.group(3)} = {d_simple}.{m.group(3)};"]
+        if not alias or not sf:
+            return
+        lines = _read_text(repo / sf).split("\n")
+        close = max(i for i, ln in enumerate(lines) if ln.strip().startswith("}"))
+        lines[close:close] = alias
+        _write_text(repo / sf, "\n".join(lines))
+
     def _move_members(self, repo: Path, op: dict, res: ApplyResult) -> None:
+        if op.get("new_class"):
+            self._new_holder(repo, op, res)
         src, dst = op["from_class"], op["to_class"]
         members = op.get("members", [op["member"]])
         sf, df = self.type_file.get(src), self.type_file.get(dst)
@@ -525,6 +577,8 @@ class Rewriter:
                     t1 = _add_imports(t1, [dst])
                 _write_text(path, "\n".join(_drop_unused_imports(t1.split("\n"))))
                 res.changed.add(f)
+        if op.get("keep_alias"):
+            self._aliases(repo, op, blocks)
         res.notes.append(f"moved {len(members)} static members of {src} to {dst}")
 
     def _move_instance_methods(self, repo: Path, op: dict, res: ApplyResult) -> None:
@@ -981,6 +1035,28 @@ def _write_text(path: Path, text: str) -> None:
         text = text.replace("\r\n", "\n").replace("\n", "\r\n")
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
+
+
+DOC_TAGS = r"(\{@link(?:plain)?\s+|@see\s+|@throws\s+|@exception\s+|\{@value\s+)"
+
+
+def _qualify_doc_references(lines: list[str], fqn: str) -> list[str]:
+    """Javadoc references to a class whose import was removed (``{@link Name}``, ``@see Name``, ...) are
+    written with the qualified name: the import was only used by the documentation, which must still
+    resolve (javadoc and doclint fail on unknown names)."""
+    simple = fqn.rsplit(".", 1)[-1]
+    pat = re.compile(DOC_TAGS + re.escape(simple) + r"(?=[\s#}(.,]|$)")
+    out, in_doc = [], False
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("/*"):
+            in_doc = True
+        if in_doc or s.startswith("*") or s.startswith("//"):
+            ln = pat.sub(lambda m: m.group(1) + fqn, ln)
+        if "*/" in s:
+            in_doc = False
+        out.append(ln)
+    return out
 
 
 def _drop_unused_imports(lines: list[str]) -> list[str]:

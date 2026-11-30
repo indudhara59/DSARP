@@ -250,6 +250,14 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
         elif not group.get("skipped"):
             lines.append("- **No plan recommended:** no candidate removed part of the smell without causing "
                          "more harm (new smells, cost) than benefit. Candidates are listed in `summary.csv`.")
+        rx = group.get("relaxation") or {}
+        for o in rx.get("options", []):
+            lines.append(f"- **Would be possible:** {o['text']} (conditional plan `{o['plan']}`, not recommended)")
+        if rx and not rx.get("found"):
+            lines.append(f"- **Relaxing the rules:** {rx.get('text')}")
+        if group.get("joint") and not group.get("recommended"):
+            lines.append(f"- **Planned together with** {', '.join(x for x in group['joint']['groups'] if x != group['group_id'])}: "
+                         "no set of steps helps two of them at once without new smells")
         if group.get("quick_fixes"):
             lines.append(f"- **Quick fixes:** {len(group['quick_fixes'])} (see `plans.json`)")
         adv = group.get("advice") or {}
@@ -263,6 +271,8 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
     sim = plan["simulation"]
     lines.append(f"- **Recommended plan:** `{plan['name']}` with {len(plan['operations'])} steps, "
                  f"score {plan['score']}, change cost {plan['change_cost']}")
+    if plan.get("joint_with"):
+        lines.append(f"- **Planned together with:** {', '.join(plan['joint_with'])} (the same steps help them too)")
     conf = plan.get("confidence") or {}
     if conf:
         parts = [f"calibration {conf['calibration']} ({conf['verified_before']} plans of this type verified)"]
@@ -272,9 +282,15 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
             parts.append(f"tests run {round(100 * conf['coverage'])}% of the lines of the changed classes")
         lines.append(f"- **Confidence:** {conf['level']} ({conf['value']}): " + "; ".join(parts))
     lines.append(f"- **Effect:** {_target_text(group.get('kind', t), sim['target_before'], sim['target_after'])}")
-    if sim["new_smells"]:
+    strict = [x for x in sim["new_smells"] if not x.get("worsened")]
+    worse = [x for x in sim["new_smells"] if x.get("worsened")]
+    if strict:
         lines.append("- **Side effects (new):** " + "; ".join(
-            f"{s['type']} {s.get('central') or ', '.join(s.get('packages', [])[:4])}" for s in sim["new_smells"]))
+            f"{s['type']} {s.get('central') or ', '.join(s.get('packages', [])[:4])}" for s in strict))
+    if worse:
+        lines.append("- **Side effects (existing smells slightly worse):** " + "; ".join(
+            f"{s['type'].replace('_', ' ')} in {s.get('central')} (+{round(100 * (s.get('relative') or 0))}%)"
+            for s in worse))
     if sim["removed_smells"]:
         lines.append(f"- **Other smells removed:** {len(sim['removed_smells'])}")
     rv = group.get("review") or {}

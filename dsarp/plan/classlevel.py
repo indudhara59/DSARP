@@ -310,6 +310,51 @@ def _move_candidate(rf: RepoFacts, owner: str, dest: str, members: set[str], edg
                      f"move {len(grp)} static members of {owner} to {dest}")
 
 
+def _true(v) -> bool:
+    return str(v).strip().lower() in ("true", "1", "yes")
+
+
+def holder_name(rf: RepoFacts, owner: str) -> str | None:
+    """Name of a new constants class next to ``owner`` (None when every candidate name is taken)."""
+    pkg, simple = rf.package.get(owner, owner.rsplit(".", 1)[0]), owner.rsplit(".", 1)[-1]
+    taken = rf.simple_names.get(pkg, set())
+    for name in (f"{simple}Constants", f"{simple}SharedConstants", f"{simple}Keys"):
+        if name not in taken and f"{pkg}.{name}" not in rf.kind:
+            return f"{pkg}.{name}"
+    return None
+
+
+def _holder_candidate(rf: RepoFacts, owner: str, members: set[str], edges: set[tuple[str, str]],
+                      why: str) -> Candidate | None:
+    """Move constants that both sides of a dependency use into a new class next to their owner.
+
+    Moving them to the client only turns the dependency around when the owner keeps using them; in a new
+    holder class (which depends on nothing) both use the holder and the dependency between them disappears.
+    Public constants keep a deprecated alias in the owner, so code outside the repository still compiles."""
+    grp = movable_group(rf, owner, members)
+    if not grp:
+        return None
+    infos = [rf.member_info.get(m) or {} for m in grp]
+    if not all(i.get("kind") == "field" and _true(i.get("static")) and _true(i.get("final")) for i in infos):
+        return None
+    holder = holder_name(rf, owner)
+    if holder is None:
+        return None
+    after = apply_member_moves(rf, edges, {m: holder for m in grp})
+    removes, adds = edges - after, after - edges
+    if not removes or any(b != holder for _, b in adds):
+        return None                                  # the holder must only be used, never use others
+    ix = index(rf)
+    callers = {a for m in grp for _, a in ix.member_users.get(m, []) if a != owner}
+    api = any(rf.member_info[m]["api"] for m in grp)
+    cost = round(1.5 + 0.5 * len(grp) + 0.2 * len(callers), 3)      # the alias keeps the API: no API cost
+    op = {"op": "move_member", "member": sorted(grp)[0], "members": sorted(grp), "from_class": owner,
+          "to_class": holder, "new_class": True, "to_package": rf.package.get(owner, ""), "keep_alias": api,
+          "callers": sorted(callers), "reason": why, "cost": cost}
+    return Candidate(f"holder:{owner}:{','.join(sorted(grp))}", [op], cost, removes, adds, set(grp),
+                     f"move {len(grp)} constants of {owner} into the new class {holder}")
+
+
 def candidates(rf: RepoFacts, focus: list[tuple[str, str]], edges: set[tuple[str, str]],
                max_candidates: int = 400) -> list[Candidate]:
     """Operations that remove at least one of the ``focus`` dependencies."""
@@ -344,6 +389,9 @@ def candidates(rf: RepoFacts, focus: list[tuple[str, str]], edges: set[tuple[str
             c = _move_candidate(rf, t, s, used, edges, f"{s} only uses these static members of {t}")
             if c:
                 out.setdefault(c.key, c)
+            h = _holder_candidate(rf, t, used, edges, f"{s} only uses these constants of {t}, which {t} uses too")
+            if h:
+                out.setdefault(h.key, h)
         srcs = {m for m in e.source_members if "#" in m}
         ix = index(rf)
         if srcs and not any("#" not in m and m != s for m in e.source_members if m not in srcs):
