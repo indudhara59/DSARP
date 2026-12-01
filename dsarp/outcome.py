@@ -14,10 +14,10 @@ def quality(r: dict) -> tuple:
     """Order of verified results: something kept, smell removed, improvement, as simulated, share kept."""
     tb, ta = r.get("target_before") or {}, r.get("target_after") or {}
     improved = any(isinstance(v, (int, float)) and isinstance(ta.get(k), (int, float)) and ta[k] < v
-                   for k, v in tb.items() if k != "present")
+                   for k, v in tb.items() if k != "present") or bool(r.get("detector_removed"))
     failed = r.get("status") in ("breaks the build", "breaks tests", "tests did not finish", "made_worse")
     return (bool(r.get("accepted")), not failed, r.get("kept", 0) > 0 and bool(r.get("compiles")),
-            bool(r.get("target_removed")), improved,
+            bool(r.get("target_removed")), r.get("detector_removed") or 0, improved,
             bool(r.get("prediction_matches")), r.get("kept", 0) / max(1, r.get("operations", 1)),
             r.get("score") or 0)
 

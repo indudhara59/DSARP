@@ -282,6 +282,12 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
             parts.append(f"tests run {round(100 * conf['coverage'])}% of the lines of the changed classes")
         lines.append(f"- **Confidence:** {conf['level']} ({conf['value']}): " + "; ".join(parts))
     lines.append(f"- **Effect:** {_target_text(group.get('kind', t), sim['target_before'], sim['target_after'])}")
+    det = plan.get("detector") or {}
+    if det.get("targets"):
+        lines.append(f"- **Detector smells:** removes {det['removed']} of the {det['targets']} cycles the detectors "
+                     "reported in this group completely" + (f"; {det['smaller']} more become smaller cycles"
+                                                            if det.get("smaller") else "")
+                     + " (simulated; checked one by one)")
     strict = [x for x in sim["new_smells"] if not x.get("worsened")]
     worse = [x for x in sim["new_smells"] if x.get("worsened")]
     if strict:
@@ -317,9 +323,12 @@ def explain_group(rf: RepoFacts, group: dict, base: dict, llm=None) -> dict:
         lines.append("")
     others = [p for p in group["plans"] if p["name"] != plan["name"] and p.get("operations")]
     if others:
-        lines += ["**Alternatives**", "", "| plan | steps | score | benefit | new smells | cost |", "|---|---|---|---|---|---|"]
+        lines += ["**Alternatives**", "", "| plan | steps | score | benefit | detector smells removed | new smells "
+                  "| cost |", "|---|---|---|---|---|---|---|"]
         for p in others:
+            d = p.get("detector") or {}
             lines.append(f"| {p['name']} | {len(p['operations'])} | {p.get('score')} | {p.get('benefit')} | "
+                         f"{(str(d.get('removed', 0)) + '/' + str(d['targets'])) if d.get('targets') else ''} | "
                          f"{p.get('new_smells')} | {p['change_cost']} |")
         lines.append("")
     if llm is not None and not isinstance(llm, NoLLM):

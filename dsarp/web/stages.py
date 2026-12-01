@@ -96,7 +96,11 @@ STAGES: tuple[Stage, ...] = (
     Stage("plan", "Plan", "5-6", "Solver plans, whole-repo simulation, tree search, score and checks",
           outputs=("plans/plans.json", "plans/summary.csv"), requires=("triage",), optional_requires=("learn", "baseline", "align"),
           inner=("5a solver", "5b simulate", "5c search", "6 score + checks"),
-          options=(Option("groups", "--groups", "int", 20, "top groups to plan", minimum=1),
+          options=(Option("groups", "--groups", "int", 40, "groups to plan, in the order below", minimum=1),
+                   Option("order", "--order", "choice", "smells", "which groups first: cycle groups with the most "
+                          "detector smells, or triage priority", ("smells", "priority")),
+                   Option("breaker", "--breaker", "choice", "auto", "cycle breaker: plans that remove the detectors' "
+                          "cycle smells one by one", ("auto", "never")),
                    Option("time_limit", "--time-limit", "float", 300.0, "solver seconds per plan", minimum=1),
                    Option("backend", "--backend", "choice", "auto", "solver", ("auto", "cpsat", "highs")),
                    Option("search", "--search", "choice", "auto", "tree search after the solver",
@@ -184,6 +188,8 @@ STAGES: tuple[Stage, ...] = (
           outputs=("verify/verification.json", "verify/summary.csv"), requires=("plan", "checkout"),
           optional_requires=("review",),
           options=(Option("groups", "--groups", "int", None, "only the first N groups (empty = all)", minimum=1),
+                   Option("workers", "--workers", "int", 1, "groups verified at the same time (give the job about 8 "
+                          "CPUs and 16G of memory per worker)", minimum=1),
                    Option("build", "--build", "choice", "auto", "build with the project's build and run the tests "
                           "that use a changed class (none = compiler check only: no accepted fixes)",
                           ("none", "auto", "maven", "gradle")),

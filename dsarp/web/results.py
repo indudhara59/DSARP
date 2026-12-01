@@ -113,6 +113,8 @@ def numbers(res: Path) -> dict:
                                      for k, c in sorted(per_type.items(), key=lambda kv: -sum(kv[1].values()))},
                         "api_policy": plans.get("api_policy"), "frozen_classes": plans.get("frozen_classes"),
                         "review": plans.get("review"), "advice": plans.get("advice")}
+        from ..report import planned_detector
+        out["plans"]["detector"] = planned_detector(gs)
     if vj:
         out["verify"] = {"plans": len(vj),
                          "compile_all_steps": sum(1 for v in vj if v.get("compiles") and v.get("kept") == v.get("operations")),

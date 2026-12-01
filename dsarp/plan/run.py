@@ -170,8 +170,12 @@ class Planner:
                  search: str = "auto", search_time: float = 120.0, llm=None, api_policy: str = "balanced",
                  max_api_breaks: int | None = -1, compat: str = "stubs", no_widening: bool = False,
                  pareto: str = "auto", pareto_evals: int = 60, min_benefit: float = MIN_BENEFIT,
-                 relax: str = "auto", joint: str = "auto"):
+                 relax: str = "auto", joint: str = "auto", breaker: str = "auto", order: str = "smells"):
         self.log = log
+        if breaker not in ("auto", "never") or order not in ("smells", "priority"):
+            raise ValueError("breaker must be auto or never; order smells or priority")
+        self.breaker_mode, self.order = breaker, order
+        self._breaker = None
         if pareto not in ("auto", "always", "never"):
             raise ValueError("pareto must be auto, always or never")
         self.pareto, self.pareto_evals, self.min_benefit = pareto, pareto_evals, min_benefit
@@ -195,6 +199,7 @@ class Planner:
         self.sim = Simulator(self.rf)
         self.checker = Checker(self.rf)
         triage_dir = Path(triage_dir)
+        self.results_dir = triage_dir.parent
         self.groups = pd.read_csv(triage_dir / "groups.csv", keep_default_na=False)
         self.reported_by = _reported_by(triage_dir)
         self.scopes = json.loads((triage_dir / "scopes.json").read_text())
@@ -225,6 +230,13 @@ class Planner:
                 for t, lv in zip(g["type"], g["level"])]
         g = g[mask].copy()
         g["rank"] = pd.to_numeric(g["rank"], errors="coerce")
+        if self.order == "smells":
+            # cycle groups first (they hold most detector smells; the cycle breaker removes them one by one),
+            # the group with the most detector smells first; then the other groups by priority
+            g["_cyc"] = (g["type"] == "cyclic_dependency").astype(int)
+            g["_n"] = pd.to_numeric(g.get("smells", 1), errors="coerce").fillna(1)
+            g = g.sort_values(["_cyc", "_n", "rank"], ascending=[False, False, True]).drop(columns=["_cyc", "_n"])
+            return g.head(n)
         return g.sort_values("rank").head(n)
 
     def _smell_data(self, row) -> tuple[dict | None, str]:
@@ -392,6 +404,10 @@ class Planner:
         out.update({"model": {k: v for k, v in info.items() if k not in ("skipped", "why_none")}, "context": ctx})
         if info.get("skipped"):
             out["skipped"] = info["skipped"]
+            self._break(out, kind, core, central, ctx)        # detector cycles may still be cut one by one
+            self._choose(out)
+            if out.get("recommended"):
+                out["skipped_by_planner"] = out.pop("skipped")
             return out
         best = None
         for p in plans:
@@ -421,6 +437,7 @@ class Planner:
                     best = (entry["score"], "repaired")
         out["recommended"] = best[1] if best else None
         self._pareto(out, kind, core, central, ctx)
+        self._break(out, kind, core, central, ctx)
         self._choose(out)
         best = (0, out["recommended"]) if out["recommended"] else None
         if best is None:
@@ -499,6 +516,11 @@ class Planner:
         gf, info = self.prepare(row)
         out.update(info)
         if gf is None:
+            if t == "cyclic_dependency":
+                self._break(out, t, scope.get("core", []), "", None)
+                self._choose(out)
+                if out.get("recommended"):
+                    out["skipped_by_planner"] = out.pop("skipped", "")
             return out
         pm = PlanModel(self.rf, gf)
         self._ctx[gid] = (t, gf.core, row["central"] if t != "cyclic_dependency" else "", None)
@@ -542,6 +564,7 @@ class Planner:
                     best = (sc["score"], "search")
         out["recommended"] = best[1] if best else None
         self._pareto(out, t, gf.core, central, None)
+        self._break(out, t, gf.core, central, None)
         self._choose(out)
         if out["recommended"] is None and not out.get("skipped") and not out.get("no_plan_reason"):
             out["no_plan_reason"] = why_rejected(out["plans"])
@@ -614,20 +637,58 @@ class Planner:
         return Plan(gid, name, "feasible", None, round(sum(self._op_cost(o) for o in ops), 3), 0.0, None, 0.0,
                     backend, {}, list(ops))
 
+    # ------------------------------------------------------------------ cycle breaker (detector smells one by one)
+
+    def breaker(self):
+        if self.breaker_mode == "never":
+            return None
+        if self._breaker is None:
+            from .breaker import Breaker
+            self._breaker = Breaker.build(self, self.results_dir) or False
+        return self._breaker or None
+
+    def _break(self, out: dict, kind: str, core: list[str], central: str, ctx: dict | None) -> None:
+        """Plans that remove the group's detector cycle smells one by one (see :mod:`.breaker`), and the
+        detector smells every other plan of the group removes."""
+        from .pareto import clean_op
+        if kind not in ("cyclic_dependency", "cyclic_dependency:class") or self.breaker() is None:
+            return
+        b, gid = self.breaker(), out["group_id"]
+        if not b.targets(gid):
+            return
+        b.max_evaluations = max(5 * self.pareto_evals, 100)
+        plans, info = b.plan(gid, lambda ops: self._evaluate(self._plan_of(gid, "break", ops), kind, core, central,
+                                                              ctx), self.max_api_breaks,
+                             time_limit=min(self.time_limit, 20.0))
+        out["breaker"] = info
+        known = [[clean_op(o) for o in p.get("operations", [])] for p in out["plans"]]
+        for name, ops, entry in plans:
+            if any(_same_ops(ops, k) for k in known):
+                continue
+            out["plans"].append({**entry, "name": name, "backend": "cpsat+simulation (cycle breaker)"})
+            known.append(ops)
+        for p in out["plans"]:
+            if p.get("operations") and "score" in p and "detector" not in p:
+                p["detector"] = b.summary([clean_op(o) for o in p["operations"]], gid)
+
     def needed_benefit(self, e: dict) -> float:
         """At least ``min_benefit`` of the smell, or for a large smell at least one whole element of it."""
         size = float(e.get("smell_size") or 1)
         return min(self.min_benefit, 0.75 / size) if size > 1 else self.min_benefit
 
     def _acceptable(self, e: dict) -> bool:
-        return (e.get("checks") or {}).get("status") != "blocked" \
-            and (e.get("benefit") or 0) >= self.needed_benefit(e) - 1e-9 and (e.get("score") or 0) > 0
+        if (e.get("checks") or {}).get("status") == "blocked":
+            return False
+        if (e.get("detector") or {}).get("removed") and not e.get("new_smell_count"):
+            return True                       # it removes at least one detector smell completely, cleanly
+        return (e.get("benefit") or 0) >= self.needed_benefit(e) - 1e-9 and (e.get("score") or 0) > 0
 
     def _choose(self, out: dict) -> None:
-        """The recommended plan: the acceptable plan with the highest score."""
+        """The recommended plan: the acceptable plan that removes the most detector smells completely (cycle
+        groups), then the one with the highest score."""
         ok = [p for p in out["plans"] if p.get("operations") and "score" in p and not p.get("conditional")
               and self._acceptable(p)]
-        best = max(ok, key=lambda p: p["score"]) if ok else None
+        best = max(ok, key=lambda p: ((p.get("detector") or {}).get("removed") or 0, p["score"])) if ok else None
         out["recommended"] = best["name"] if best else None
         if best is not None:
             out.pop("no_plan_reason", None)
@@ -748,7 +809,7 @@ class Planner:
         return {"groups": results, "backends": slv.available_backends(), "weights": WEIGHTS,
                 "affinity_model": self.affinity, "search": self.search, "api_policy": self.rf.api_policy,
                 "max_api_breaks": self.max_api_breaks, "compat": self.compat,
-                "no_widening": self.no_widening,
+                "no_widening": self.no_widening, "breaker": self.breaker_mode, "order": self.order,
                 "frozen_classes": len(self.rf.frozen),
                 "llm": getattr(self.llm, "name", "none") if self.llm else "none",
                 "baseline_smells": {k: int(v) for k, v in self.sim.base["type"].value_counts().items()}}
