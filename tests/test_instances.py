@@ -149,3 +149,14 @@ def test_verify_tries_the_plans_that_remove_the_most_detector_smells_first():
     assert _acceptable(breaker)
     assert not _acceptable({**breaker, "new_smell_count": 1})
     assert not _acceptable({**breaker, "detector": {"removed": 0}})
+
+
+def test_maven_config_comments_are_removed_while_maven_runs(tmp_path):
+    from dsarp.verify import build as bld
+    (tmp_path / ".mvn").mkdir()
+    cfg = tmp_path / ".mvn" / "maven.config"
+    original = "# fix for nlp module\n-Xss4m\n\n-Dfoo=bar\n"
+    cfg.write_text(original)
+    ok, out, _ = bld._run(["cat", ".mvn/maven.config"], tmp_path, 30)
+    assert ok and out == "-Xss4m\n-Dfoo=bar\n"
+    assert cfg.read_text() == original                 # restored: never part of a patch
