@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -164,13 +165,42 @@ def test_reports(repo: str | Path) -> tuple[int, list[str]]:
 def _run(cmd: list[str], repo: Path, timeout: int, env: dict | None = None) -> tuple[bool, str, bool]:
     """(success, output, finished in time)."""
     try:
-        r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=timeout, env=env)
+        with maven_config_without_comments(Path(repo)):
+            r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=timeout, env=env)
         return r.returncode == 0, r.stdout + r.stderr, True
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return False, out + f"\n[dsarp] stopped after {timeout} s", False
     except FileNotFoundError as e:
         return False, str(e), True
+
+
+@contextmanager
+def maven_config_without_comments(repo: Path):
+    """``.mvn/maven.config`` with comment and blank lines removed while Maven runs, then restored.
+
+    Maven before 3.9 reads the file as one list of options split at white space, so a comment line
+    (``# fix for nlp module``, as in Apache Tika) becomes unknown options and Maven stops ("Unrecognized
+    maven.config entries"). Without the comments the options are the same for every Maven version. The file is
+    restored afterwards, so it never shows up in a plan's patch."""
+    f = repo / ".mvn" / "maven.config"
+    try:
+        text = f.read_text() if f.is_file() else None
+    except OSError:
+        text = None
+    lines = text.splitlines() if text is not None else []
+    keep = [ln for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+    if text is None or keep == lines:
+        yield
+        return
+    try:
+        f.write_text("\n".join(keep) + ("\n" if keep else ""))
+        yield
+    finally:
+        try:
+            f.write_text(text)
+        except OSError:
+            pass
 
 
 def _maven(repo: Path, offline: bool, whole: bool = False) -> list[str]:
