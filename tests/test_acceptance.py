@@ -521,3 +521,18 @@ def test_a_test_run_that_stops_in_its_first_module_is_reported_not_hidden(suite,
     assert r["modules_without_unit_tests"] == [] and r["missing_modules"]       # not hidden as "no unit tests"
     assert any("no test ran: Failed to execute goal" in x for x in r["reasons"])
     assert any("prepare-build again" in x for x in r["reasons"])
+
+
+def test_modules_outside_the_default_build_are_not_expected_to_run_tests(tmp_path):
+    from dsarp.verify import baseline as bsl
+    from dsarp.verify import build as bld
+    (tmp_path / "pom.xml").write_text("<project><modules><module>core</module></modules><profiles><profile>"
+                                      "<id>e2e</id><modules><module>e2e</module></modules></profile></profiles>"
+                                      "</project>")
+    for m in ("core", "e2e", "standalone"):
+        t = tmp_path / m / "src" / "test" / "java"
+        t.mkdir(parents=True)
+        (t / "ATest.java").write_text("class ATest {}")
+        (tmp_path / m / "pom.xml").write_text("<project/>")
+    assert bld.default_reactor(tmp_path) == {".", "core"}
+    assert bsl.modules_with_tests(tmp_path) == ["core"]

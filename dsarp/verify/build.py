@@ -299,6 +299,38 @@ def _in_default_reactor(parent_pom: str, name: str) -> bool:
     return False
 
 
+def default_reactor(repo: str | Path) -> set[str] | None:
+    """Folders (relative, "." for the root) of the modules Maven builds by default, following ``<modules>``
+    from the root ``pom.xml`` (outside profiles, or in profiles active by default). None without a root pom.
+    A module folder outside this set (Apache Tika: ``tika-e2e-tests``, built only on its own) is never built or
+    tested by a normal build, so it is not counted as missing."""
+    repo = Path(repo).resolve()
+    if not (repo / "pom.xml").is_file():
+        return None
+    seen, todo = set(), ["."]
+    while todo:
+        d = todo.pop()
+        if d in seen:
+            continue
+        seen.add(d)
+        text = _read(repo / d / "pom.xml")
+        outside = re.sub(r"<profiles>.*?</profiles>", "", text, flags=re.S)
+        blocks = [outside] + [p for p in re.findall(r"<profile>(.*?)</profile>", text, flags=re.S)
+                              if re.search(r"<activeByDefault>\s*true", p) or re.search(r"<property>\s*<name>\s*!", p)]
+        for b in blocks:
+            for name in re.findall(r"<module>\s*([^<]+?)\s*</module>", b):
+                target = (repo / d / name).resolve()
+                if target.suffix == ".xml":
+                    target = target.parent
+                try:
+                    rel = target.relative_to(repo).as_posix() or "."
+                except ValueError:
+                    continue
+                if (repo / rel / "pom.xml").is_file():
+                    todo.append(rel)
+    return seen
+
+
 def _read(p: Path) -> str:
     try:
         return p.read_text(errors="replace")
