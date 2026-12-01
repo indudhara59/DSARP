@@ -969,6 +969,13 @@ groups is 40. `--breaker never` switches the cycle breaker off.
 **Parallel verification** (`dsarp verify --workers N`, web: Verify → workers): N groups verified at the same time
 on one machine (N shards, merged at the end); give the job about 8 CPUs and 16G of memory per worker.
 
+**0.18.1.** The public API estimate also counts public members whose signature names a moved type and public
+types that extend or implement it (a deprecated stub keeps the old type name, not these signatures); on Struts
+the estimate for a 26-step plan was 16, japicmp measured 106. Verify tries fallback plans in the planner's order
+(most detector smells removed, then score; up to three), records each try's verdict (`tried` with
+`why_not_accepted` and the measured API), and test failures learnt before control runs existed (older than 0.17)
+are no longer trusted as lessons.
+
 On Struts (compiler-only, local run of the planner): the largest cycle group (41 packages, 216 detector cycles
 found on the code) went from 2 detector cycles removed to about 20 removed and 90 broken into smaller cycles;
 2-package cycle groups are removed completely.

@@ -8,7 +8,13 @@ qualified name and signature. A plan breaks such a user when it
 * moves or deletes a public member (``move_member``, ``delete_member``);
 * makes clients use an extracted interface instead of the provider
   (``extract_interface``): public members of the clients whose signature
-  names the provider change their signature.
+  names the provider change their signature;
+* moves a type that public members of other types name in their signature
+  (parameter, return, field or thrown type), or that public types extend or
+  implement: those members and types change too, stubs or not (a stub keeps the
+  old name of the type, not the signatures that now name the new one). japicmp
+  reports these as well; without them a plan moving widely used types looks far
+  cheaper than it is (Struts: 16 counted, 106 measured).
 
 Counting types and members (rather than classes) follows the way API
 compatibility checkers such as japicmp report changes, so the numbers can be
@@ -24,6 +30,9 @@ subclass can call cannot be stubbed and still count.
 from __future__ import annotations
 
 from collections import defaultdict
+
+
+SIGNATURE_KINDS = ("param_type", "return_type", "field_type", "throws")
 
 
 def _flag(v) -> bool:
@@ -48,6 +57,18 @@ class ApiIndex:
         self.kind = dict(zip(t["type"], t["kind"]))
         self.final = dict(zip(t["type"], (_flag(x) for x in t["final"])))
         self.top = dict(zip(t["type"], t["top_level"]))
+        self.sig_users: dict[str, set[str]] = defaultdict(set)       # type -> public members naming it
+        self.subtypes: dict[str, set[str]] = defaultdict(set)        # type -> public types extending it
+        d = getattr(model, "deps", None)
+        if d is not None and len(d) and "kind" in d:
+            sig = d[d["kind"].isin(SIGNATURE_KINDS)]
+            for src, tgt in zip(sig["source"], sig["target_type"]):
+                if self.member_api.get(src):
+                    self.sig_users[self.top.get(tgt, tgt)].add(src)
+            h = d[d["kind"].isin(("extends", "implements"))]
+            for st, tt in zip(h["source_type"], h["target_type"]):
+                if self.type_api.get(st):
+                    self.subtypes[self.top.get(tt, tt)].add(st)
         self.ctors: dict[str, list[str]] = defaultdict(list)
         c = m[m["kind"] == "constructor"]
         for owner, vis in zip(c["owner"], c["visibility"]):
@@ -68,6 +89,14 @@ class ApiIndex:
         """API breaks of the operations. ``compat="stubs"``: moved types that can be stubbed do not count
         (``stubbed``: the types actually stubbed, when known from the verification)."""
         types, members, covered = set(), set(), set()
+        moved = {o["class"] for o in ops if o.get("op") == "move_class"}
+        for c in moved:                                    # signatures and hierarchies naming a moved type
+            for mem in self.sig_users.get(c, ()):
+                if self.top.get(mem.split("#", 1)[0], mem.split("#", 1)[0]) not in moved:
+                    members.add(mem)
+            for st in self.subtypes.get(c, ()):
+                if self.top.get(st, st) not in moved:
+                    types.add(st)
         for o in ops:
             k = o.get("op")
             if k == "move_class" and compat == "stubs" and (

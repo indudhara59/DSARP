@@ -27,6 +27,12 @@ import time
 from pathlib import Path
 
 
+def _trusted(lesson: dict) -> bool:
+    """Test failures learnt before control runs existed (DSARP < 0.17) are not trusted: a test that failed only
+    because a subset of the tests ran (it also fails on the unchanged code) blocked good plans."""
+    return lesson.get("source") != "tests" or "control" in lesson
+
+
 def step_key(o: dict) -> str:
     """A stable name for one step: operation, subject and destination."""
     target = o.get("to_package") or o.get("to_class") or o.get("provider") or o.get("import") or ""
@@ -54,8 +60,9 @@ class Lessons:
                 d = json.loads(f.read_text())
             except (OSError, ValueError):
                 continue
-            self.data["banned"].update(d.get("banned", {}))
-            self.data["banned_sets"] += [s for s in d.get("banned_sets", []) if s not in self.data["banned_sets"]]
+            self.data["banned"].update({k: v for k, v in d.get("banned", {}).items() if _trusted(v)})
+            self.data["banned_sets"] += [s for s in d.get("banned_sets", []) if s not in self.data["banned_sets"]
+                                         and _trusted(s)]
             for c, v in d.get("risky", {}).items():
                 self.data["risky"].setdefault(c, v)
             if f == self.file:
@@ -81,19 +88,21 @@ class Lessons:
         return sorted(c for c in _moved_classes(ops) if c in self.data["risky"])
 
     # ------------------------------------------------------------------ writing (verification)
-    def ban(self, o: dict, reason: str, group: str, source: str) -> None:
+    def ban(self, o: dict, reason: str, group: str, source: str, **extra) -> None:
         k = step_key(o)
         if k not in self.data["banned"]:
-            self.data["banned"][k] = {"reason": reason, "group": group, "source": source, "time": int(time.time())}
+            self.data["banned"][k] = {"reason": reason, "group": group, "source": source, "time": int(time.time()),
+                                      **extra}
             self.added += 1
 
-    def ban_set(self, ops: list[dict], reason: str, group: str, source: str) -> None:
+    def ban_set(self, ops: list[dict], reason: str, group: str, source: str, **extra) -> None:
         if len(ops) == 1:
-            self.ban(ops[0], reason, group, source)
+            self.ban(ops[0], reason, group, source, **extra)
             return
         steps = sorted(step_key(o) for o in ops)
         if not any(s["steps"] == steps for s in self.data["banned_sets"]):
-            self.data["banned_sets"].append({"steps": steps, "reason": reason, "group": group, "source": source})
+            self.data["banned_sets"].append({"steps": steps, "reason": reason, "group": group, "source": source,
+                                             **extra})
             self.added += 1
 
     def mark_risky(self, ops: list[dict], tests: list[str], group: str) -> None:
@@ -112,7 +121,7 @@ class Lessons:
         if kept_ops and st == "breaks the build":
             self.ban_set(kept_ops, "broke the project's build", gid, "build")
         elif kept_ops and st in ("breaks tests", "tests did not finish"):
-            self.ban_set(kept_ops, f"{st}: {b.get('reason', '')}"[:200], gid, "tests")
+            self.ban_set(kept_ops, f"{st}: {b.get('reason', '')}"[:200], gid, "tests", control=bool(b.get("control")))
             self.mark_risky(kept_ops, b.get("new_failures", []), gid)
         elif kept_ops and st == "made_worse":
             self.ban_set(kept_ops, rec.get("why_not_accepted", "new smells")[:200], gid, "new_smells")

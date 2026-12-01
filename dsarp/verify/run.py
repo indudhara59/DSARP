@@ -503,7 +503,9 @@ class Verifier:
         ``FALLBACK_PLANS`` next-best acceptable plans and keep the best verified result."""
         ranked = [next(p for p in g["plans"] if p["name"] == g["recommended"])]
         seen = {frozenset(json.dumps(o, sort_keys=True, default=str) for o in ranked[0]["operations"])}
-        for p in sorted(g["plans"], key=lambda p: -(p.get("score") or 0)):
+        # the planner's order: most detector smells removed (cycle groups), then score
+        for p in sorted(g["plans"], key=lambda p: (-((p.get("detector") or {}).get("removed") or 0),
+                                                   -(p.get("score") or 0))):
             key = frozenset(json.dumps(o, sort_keys=True, default=str) for o in p.get("operations", []))
             if p["name"] != g["recommended"] and _acceptable(p) and key not in seen:
                 ranked.append(p)
@@ -519,9 +521,15 @@ class Verifier:
                 break
         best = max(range(len(tried)), key=lambda i: (_quality(tried[i]), -i))
         rec = dict(tried[best])
+        for t in tried:                                     # each try's own verdict, before the choice
+            if "why_not_accepted" not in t:
+                t["status"], t["accepted"], t["why_not_accepted"] = final_status(t, self.max_api_breaks,
+                                                                                 self.allow_untested)
         rec["tried"] = [{"plan": t["plan"], "compiles": t.get("compiles"), "kept": t.get("kept"),
                          "operations": t.get("operations"), "target_removed": t.get("target_removed"),
-                         "status": t.get("status"), "accepted": t.get("accepted")}
+                         "detector_removed": t.get("detector_removed"), "status": t.get("status"),
+                         "accepted": t.get("accepted"), "why_not_accepted": t.get("why_not_accepted"),
+                         "api_measured": (t.get("api_measured") or {}).get("count")}
                         for t in tried]
         rec["recommended_plan"] = g["recommended"]
         if best:
@@ -599,12 +607,15 @@ def merge_shards(results: str | Path) -> list[dict]:
     return out
 
 
-FALLBACK_PLANS = 2       # further plans verified when the recommended one does not fully work
+FALLBACK_PLANS = 3       # further plans verified when the recommended one does not fully work
 
 
 def _acceptable(p: dict) -> bool:
-    return bool(p.get("operations")) and (p.get("checks") or {}).get("status") != "blocked" \
-        and (p.get("benefit") or 0) > 0 and (p.get("score") or 0) > 0
+    if not p.get("operations") or (p.get("checks") or {}).get("status") == "blocked":
+        return False
+    if (p.get("detector") or {}).get("removed") and not p.get("new_smell_count"):
+        return True                                   # removes a detector smell completely (as the planner)
+    return (p.get("benefit") or 0) > 0 and (p.get("score") or 0) > 0
 
 
 REFLECTIVE = re.compile(r"(?:\bClass\.forName|\.loadClass|\.getDeclared(?:Method|Field|Constructor)s?|"
