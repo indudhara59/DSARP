@@ -526,7 +526,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                      allow_untested=args.allow_untested, shard=shard,
                      allow_partial_baseline=args.allow_partial_baseline,
                      run_tests=not args.no_tests, max_compiles=args.max_compiles, detector_cmds=cmds,
-                     measure_api=not args.no_api_measure, step_patches=not args.no_step_patches)
+                     measure_api=not args.no_api_measure, step_patches=not args.no_step_patches,
+                     control_runs=not args.no_control_runs)
         v.run(args.groups, set(args.group) if args.group else None)
         print(f"  written: {d / 'verify'}")
     return 0
@@ -936,6 +937,8 @@ def build_parser() -> argparse.ArgumentParser:
     ve.add_argument("--no-tests", action="store_true", help="with --build: compile only")
     ve.add_argument("--no-api-measure", action="store_true", help="do not measure the API change of accepted fixes "
                     "with japicmp (the count on the sources is used)")
+    ve.add_argument("--no-control-runs", action="store_true",
+                    help="do not run the failing tests on the unchanged code to check that the change broke them")
     ve.add_argument("--no-step-patches", action="store_true", help="do not write one patch per step for accepted "
                     "fixes")
     ve.add_argument("--max-compiles", type=int, default=30, help="compiler runs for delta debugging per plan")

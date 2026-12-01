@@ -120,6 +120,10 @@ def summarise(results: str | Path) -> dict:
     out = {"groups": n_groups, "verified": len(ver), "accepted": len(acc),
            "accepted_of_groups": wilson(len(acc), n_groups), "accepted_of_verified": wilson(len(acc), len(ver)),
            "levels": dict(Counter(v.get("level") or "?" for v in ver))}
+    from ..report import detector_totals
+    ds = detector_totals(ver)
+    if ds:
+        out["detector_smells"] = {**ds, "removed_rate": wilson(ds["removed"], ds["checked"])}
     by_type: dict[str, list[int]] = {}
     for g in groups:
         k = g.get("kind") or g["type"]
@@ -191,7 +195,13 @@ def write(results: str | Path) -> dict:
              f"- Accepted fixes: {_fmt(s['accepted'], s['groups'])} of all groups; "
              f"{_fmt(s['accepted'], s['verified'])} of verified plans",
              "- Evidence levels: " + (", ".join(f"{k}: {v}" for k, v in sorted(s["levels"].items(), reverse=True))
-                                      or "none"), "", "| smell type | accepted / groups | 95 % CI |", "|---|---|---|"]
+                                      or "none")]
+    if s.get("detector_smells"):
+        d = s["detector_smells"]
+        lines.append(f"- Detector smells removed by accepted fixes (checked one by one on the compiled code): "
+                     f"{_fmt(d['removed'], d['checked'])}" + (f"; {d['smaller']} more broken into a smaller cycle"
+                                                              if d["smaller"] else ""))
+    lines += ["", "| smell type | accepted / groups | 95 % CI |", "|---|---|---|"]
     for k, v in sorted(s["by_type"].items()):
         p, lo, hi = v["wilson"]
         lines.append(f"| {k} | {v['accepted']}/{v['groups']} | {lo:.0%}-{hi:.0%} |")

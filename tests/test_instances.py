@@ -1,0 +1,103 @@
+"""Detector smells checked one by one on the compiled code, and the control run for failing tests."""
+
+import networkx as nx
+import pytest
+
+from dsarp.plan import extra as ex
+from dsarp.verify import instances as inst
+from dsarp.verify.build import BuildResult
+
+
+def code(edges, cls_edges=()):
+    g = nx.DiGraph()
+    g.add_edges_from(edges)
+    c = nx.DiGraph()
+    c.add_edges_from(cls_edges)
+    snap = ex.Snapshot({}, {}, set(), set(), set(), set(), {}, {})
+    return inst.Code(g, c, snap)
+
+
+def cyc(sid, members, level="package", group="G"):
+    return inst.Instance(sid, "arcan", "cyclic_dependency", level, members, "", group)
+
+
+def test_cycles_are_checked_one_by_one():
+    before = code([("a", "b"), ("b", "c"), ("c", "a"), ("b", "a"), ("d", "e"), ("e", "d"), ("x", "y")])
+    smells = [cyc("abc", ["a", "b", "c"]), cyc("ab", ["a", "b"]), cyc("de", ["d", "e"], group="H"),
+              cyc("xy", ["x", "y"], group="H")]
+    rules = inst.reproduce(before, smells)
+    assert rules == {"abc": "", "ab": "", "de": "", "xy": None}          # x -> y only: not reproduced
+    # cutting c -> a breaks the reported 3-cycle; a <-> b is still a (smaller) cycle among its elements
+    after = code([("a", "b"), ("b", "c"), ("b", "a"), ("e", "d")])
+    rows = {r["smell_id"]: r for r in inst.check(before, after, smells, rules)}
+    assert rows["abc"]["status"] == "smaller" and rows["abc"]["cycle_after"] == 2
+    assert rows["ab"]["status"] == "present"
+    assert rows["de"]["status"] == "removed"                              # d -> e is gone
+    assert rows["xy"]["status"] == "not reproduced"
+    s = inst.summarise(list(rows.values()), {"H"})
+    assert s["all"]["checked"] == 3 and s["all"]["removed"] == 1 and s["all"]["smaller"] == 1
+    assert s["in_group"] == {**s["in_group"], "checked": 1, "removed": 1}
+    assert s["removed_ids"] == ["de"] and s["smaller_ids"] == ["abc"]
+    assert inst.describe(s["all"]) == "1 of 3 detector smells removed, 1 more broken into a smaller cycle"
+
+
+def test_class_cycles_follow_moved_classes_and_vanished_packages_count_as_removed():
+    before = code([("p", "q"), ("q", "p")], [("p.A", "q.B"), ("q.B", "p.A")])
+    smells = [cyc("cls", ["p.A", "q.B"], level="class"), cyc("pkg", ["p", "q"])]
+    rules = inst.reproduce(before, smells)
+    # q.B moved to p (renamed p.B): the class cycle is still there; package q no longer exists
+    after = code([], [("p.A", "p.B"), ("p.B", "p.A")])
+    rows = {r["smell_id"]: r["status"] for r in inst.check(before, after, smells, rules, {"q.B": "p.B"})}
+    assert rows == {"cls": "present", "pkg": "removed"}
+
+
+def test_a_cycle_only_through_test_code_is_checked_with_the_test_code():
+    prod = [("a", "b")]
+    before = code(prod)
+    before.pkg_all = nx.DiGraph(prod + [("b", "a")])                  # a test class in b uses a
+    before.cls_all = nx.DiGraph()
+    sm = [cyc("t", ["a", "b"])]
+    rules = inst.reproduce(before, sm)
+    assert rules == {"t": "with tests"}
+    after = code(prod)
+    after.pkg_all, after.cls_all = nx.DiGraph(prod), nx.DiGraph()
+    rows = inst.check(before, after, sm, rules)
+    assert rows[0]["status"] == "removed" and rows[0]["through_tests"]
+    assert inst.summarise(rows)["all"]["through_tests"] == 1
+
+
+def test_unstable_dependency_uses_the_rule_it_is_reproduced_with():
+    # s (stable, many users) depends on u (unstable): unstable dependency of s
+    edges = [("u1", "s"), ("u2", "s"), ("u3", "s"), ("s", "u"), ("u", "z1"), ("u", "z2")]
+    before = code(edges)
+    sm = [inst.Instance("ud", "arcan", "unstable_dependency", "package", ["s", "u"], "s", "U")]
+    rules = inst.reproduce(before, sm)
+    assert rules["ud"]
+    after = code([e for e in edges if e != ("s", "u")] + [("s", "z1")])
+    assert inst.check(before, after, sm, rules)[0]["status"] == "removed"
+
+
+def test_group_measured_kinds_take_the_group_result():
+    before = after = code([])
+    sm = [inst.Instance("sf", "designite", "scattered_functionality", "package", ["a", "b"], "", "S")]
+    assert inst.check(before, after, sm, {})[0]["status"] == "not checked"
+    assert inst.check(before, after, sm, {}, groups_removed={"S": True})[0]["status"] == "removed"
+
+
+@pytest.mark.skipif(not __import__("shutil").which("javac"), reason="needs a JDK (javac)")
+def test_failures_that_also_happen_on_the_unchanged_code_do_not_count(project):
+    from tests.test_verify_evaluate import PROJECT
+    from dsarp.verify.run import Verifier
+    v = Verifier(project, PROJECT, log=lambda *_: None)
+    mods, tests = ["core"], ["p.ATest", "q.BTest"]
+    ctrl = BuildResult("maven", False, [], 1.0, compiled=True, tests_run=10, failing=["p.ATest#m"])
+    v._base_builds[("control", tuple(mods), tuple(tests))] = ctrl
+    after = BuildResult("maven", False, [], 1.0, compiled=True, tests_run=10, failing=["r.ATest#m", "q.BTest#n"])
+    cmpb = {"status": "breaks tests", "new_failures": ["q.BTest#n", "r.ATest#m"], "reason": "x"}
+    # p.ATest was moved to r.ATest by the plan: its failure maps back and also happens on the unchanged code
+    out = v._control("G", mods, tests, cmpb, after, {"p.ATest": "r.ATest"})
+    assert out["new_failures"] == ["q.BTest#n"] and out["control"]["also_fail_unchanged"] == ["r.ATest#m"]
+    assert out["status"] == "breaks tests" and "control run" in out["reason"]
+    cmpb2 = {"status": "breaks tests", "new_failures": ["r.ATest#m"], "reason": "x"}
+    out2 = v._control("G", mods, tests, cmpb2, after, {"p.ATest": "r.ATest"})
+    assert out2["status"] == "builds and tests pass" and out2["new_failures"] == []

@@ -35,6 +35,7 @@ from ..program import ProgramModel
 from . import build as bld
 from ..plan.api import api_breaks
 from . import compile as cmp
+from . import instances as inst
 from .debug import Tester, keep_passing
 from .detectors import run_detector
 from .rewrite import Rewriter, openrewrite_recipe
@@ -52,7 +53,7 @@ class Verifier:
                  max_api_breaks: int | None = -1, compat: str | None = None, allow_untested: bool = False,
                  shard: tuple[int, int] | None = None, allow_partial_baseline: bool = False,
                  out_name: str = "verify", plans_file: str | Path | None = None, learn: bool = True,
-                 measure_api: bool = True, step_patches: bool = True):
+                 measure_api: bool = True, step_patches: bool = True, control_runs: bool = True):
         self.results, self.repo = Path(results), Path(repo)
         self.measure_api, self.step_patches = measure_api, step_patches
         self.vdir = self.results / out_name                 # verify/ (placebo: placebo/)
@@ -89,6 +90,11 @@ class Verifier:
         self.rf = RepoFacts.build(self.model)
         self.sim = Simulator(self.rf)
         self._baseline: cmp.CompileResult | None = None
+        t = self.model.types
+        self.instances = inst.load(self.results, dict(zip(t["type"], t["top_level"])))
+        self._inst_before: inst.Code | None = None
+        self._inst_rules: dict = {}
+        self.control_runs = control_runs
         self.packages = set(self.model.types["package"].dropna())
         self.symbols = {t.rsplit(".", 1)[-1].split("$")[-1] for t in self.model.types["type"]} | \
             set(self.model.members["name"]) | {t.rsplit(".", 1)[-1] for t in self.model.types["package"].dropna()}
@@ -212,6 +218,47 @@ class Verifier:
         else:
             out["reason"] = (f"{len(still)} tests fail that passed before, also when re-run (e.g. {sorted(still)[0]})"
                              + (f"; {len(flaky)} flaky" if flaky else ""))
+        return out
+
+    def _control(self, gid: str, modules: list[str], tests: list[str], cmpb: dict, after_b,
+                 renamed: dict[str, str]) -> dict:
+        """The same build and test selection on the unchanged code (a control run). The baseline runs the whole
+        test suite; a test that passes there can fail when only a subset of the tests runs (state shared between
+        tests, resources another module builds). A test that also fails in the control run is not broken by
+        the change and does not count against it."""
+        key = ("control", tuple(modules), tuple(tests))
+        if key not in self._base_builds:
+            with Workspace(self.repo, self.workdir / f"control{self.tag}", self.meta.get("commit")) as wc:
+                self._base_builds[key] = bld.build(wc.path, modules, tests, self.build_tool)
+        ctrl = self._base_builds[key]
+        info = {"compiled": ctrl.compiled, "tests_run": ctrl.tests_run, "seconds": ctrl.seconds,
+                "failing": ctrl.failing[:50]}
+        if not ctrl.compiled or not ctrl.tests_finished:
+            info["note"] = "the control run did not finish; the failures count"
+            return {**cmpb, "control": info}
+        back = {v: k for k, v in renamed.items()}
+        failed = set(ctrl.failing)
+
+        def original(t: str) -> str:
+            cls, _, meth = t.partition("#")
+            cls = back.get(cls, cls)
+            return f"{cls}#{meth}" if meth else cls
+
+        def fails_unchanged(t: str) -> bool:             # a failing class without a method covers its methods
+            o = original(t)
+            return o in failed or o.split("#")[0] in failed
+
+        also = {t for t in cmpb["new_failures"] if fails_unchanged(t)}
+        still = sorted(set(cmpb["new_failures"]) - also)
+        info["also_fail_unchanged"] = sorted(also)
+        out = {**cmpb, "new_failures": still, "control": info}
+        if not still:
+            out.update(status="builds and tests pass",
+                       reason=f"{after_b.tests_run} tests ran; {len(also)} also fail on the unchanged code with the "
+                              f"same build and tests (control run), so not because of the change")
+        elif also:
+            out["reason"] = (f"{len(still)} tests fail that passed before, also when re-run (e.g. {still[0]}); "
+                             f"{len(also)} more also fail on the unchanged code (control run)")
         return out
 
     def _compat(self, ws: Workspace, group: dict, res, kept_ops: list[dict], out: Path) -> dict:
@@ -359,6 +406,9 @@ class Verifier:
                     cmpb = bld.compare(base_b, after_b)
                     if cmpb["status"] == "breaks tests" and cmpb.get("new_failures"):
                         cmpb = self._settle_flaky(ws.path, cmpb, after_b)
+                    if cmpb["status"] == "breaks tests" and cmpb.get("new_failures") and self.control_runs \
+                            and self.base_info:
+                        cmpb = self._control(gid, modules, tests, cmpb, after_b, _renamed(kept_ops))
                     rec["build"] = {"modules": modules, "tests_selected": len(tests), **cmpb}
                 rec["reflection"] = reflection_gate(ws.path, res, kept_ops)
                 rec["coverage"] = self._coverage_of(kept_ops)
@@ -422,12 +472,31 @@ class Verifier:
             ta = self.sim.target_measure(g_after, after, group["type"], core, central)
         predicted = self.sim.run(kept_ops, kind, core, central, ctx)
         news = cmp.new_smells(self.baseline(), comp, self.prod_files, prod_after, _renamed(all_ops))
+        ds = self.detector_smells(comp, prod_after, _renamed(all_ops), {group["group_id"]: not ta.get("present", True)},
+                                  {group["group_id"]})
         return {"new_smells": news, "new_smells_count": sum(len(n["elements"]) for n in news),
                 "target_before": _small(tb), "target_after": _small(ta), "target_removed": not ta.get("present", True),
                 "predicted_after": _small(predicted.target_after),
                 "predicted_removed": not _small(predicted.target_after).get("present", True),
                 "prediction_matches": _small(predicted.target_after) == _small(ta),
-                "smells_before": dict(Counter(before["type"])), "smells_after": dict(Counter(after["type"]))}
+                "smells_before": dict(Counter(before["type"])), "smells_after": dict(Counter(after["type"])),
+                "detector_smells": ds,
+                "detector_removed": (ds.get("in_group") or {}).get("removed"),
+                "detector_smaller": (ds.get("in_group") or {}).get("smaller"),
+                "detector_checked": (ds.get("in_group") or {}).get("checked"),
+                "detector_removed_repository": (ds.get("all") or {}).get("removed")}
+
+    def detector_smells(self, comp, prod_after: set[str], renamed: dict[str, str],
+                        groups_removed: dict[str, bool], groups: set[str] | None = None) -> dict:
+        """Every detector smell triage kept, checked one by one on the compiled code (:mod:`.instances`)."""
+        if not self.instances:
+            return {}
+        if self._inst_before is None:
+            self._inst_before = inst.Code.of(self.baseline(), self.prod_files)
+            self._inst_rules = inst.reproduce(self._inst_before, self.instances)
+        rows = inst.check(self._inst_before, inst.Code.of(comp, prod_after), self.instances, self._inst_rules,
+                          renamed, groups_removed)
+        return inst.summarise(rows, groups)
 
     def verify_group(self, g: dict) -> dict:
         """Verify the recommended plan; if it does not fully work on the code, also verify up to

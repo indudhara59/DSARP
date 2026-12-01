@@ -189,6 +189,8 @@ STAGES: tuple[Stage, ...] = (
                           ("none", "auto", "maven", "gradle")),
                    Option("max_compiles", "--max-compiles", "int", 30, "compiler runs for delta debugging", minimum=1),
                    Option("memory", "--memory", "text", "4g", "Java heap"),
+                   Option("no_control_runs", "--no-control-runs", "bool", False, "do not run failing tests on the "
+                          "unchanged code (control run) to check that the change broke them"),
                    Option("detectors", "@config", "bool", True, "run the configured detectors (Arcan, Designite) "
                           "on accepted fixes to confirm them")),
           resources=Resources(8, "32G", "12:00:00")),
