@@ -48,7 +48,7 @@ def run(results: str | Path, repo: str | Path, rounds: int = 3, time_limit: floa
                          log=lambda *_: None, search=plans.get("search", "auto"),
                          api_policy=plans.get("api_policy", "balanced"),
                          max_api_breaks=plans.get("max_api_breaks", -1), compat=plans.get("compat", "stubs"),
-                         no_widening=plans.get("no_widening", False))
+                         no_widening=plans.get("no_widening", False), breaker=plans.get("breaker", "auto"))
             ids = {g["group_id"] for g in open_groups}
             rows = pl.groups[pl.groups["group_id"].isin(ids)]
             new = {row["group_id"]: pl.plan_group(row) for _, row in rows.iterrows()}

@@ -101,3 +101,28 @@ def test_failures_that_also_happen_on_the_unchanged_code_do_not_count(project):
     cmpb2 = {"status": "breaks tests", "new_failures": ["r.ATest#m"], "reason": "x"}
     out2 = v._control("G", mods, tests, cmpb2, after, {"p.ATest": "r.ATest"})
     assert out2["status"] == "builds and tests pass" and out2["new_failures"] == []
+
+
+@pytest.mark.skipif(not __import__("shutil").which("javac"), reason="needs a JDK (javac)")
+def test_cycle_breaker_plans_remove_the_detector_cycle(project):
+    import pandas as pd
+    from dsarp.plan.run import Planner
+    p = Planner(project / "model", project / "triage", log=lambda *_: None, search="never")
+    b = p.breaker()
+    assert b is not None and len(b.instances) == 1
+    gid = b.instances[0].group_id
+    assert b.rules[b.instances[0].smell_id] == ""                 # found on the production code
+    row = p.groups[p.groups["group_id"] == gid].iloc[0]
+    out = p.plan_group(row)
+    assert out["breaker"]["targets"] == 1 and out["breaker"]["clean_cuts"] >= 1
+    # the breaker's plans that equal another planner's plan are not listed twice
+    plans, info = b.plan(gid, lambda ops: p._evaluate(p._plan_of(gid, "break", ops), "cyclic_dependency",
+                                                      out["core"], "", None), None)
+    assert plans and plans[0][0] == "break_max" and plans[0][2]["detector"]["removed"] == 1
+    assert not plans[0][2].get("new_smell_count")
+    # every plan of the group says how many detector smells it removes; the recommended one removes it
+    rec = next(x for x in out["plans"] if x["name"] == out["recommended"])
+    assert rec["detector"]["removed"] == 1
+    # the planner's order puts cycle groups with the most detector smells first
+    assert p.select(5).iloc[0]["type"] == "cyclic_dependency"
+    assert Planner(project / "model", project / "triage", log=lambda *_: None, breaker="never").breaker() is None

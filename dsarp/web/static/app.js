@@ -325,7 +325,7 @@ async function viewResults(name) {
   h += `<div class="card sec"><h2>Smells and groups</h2><div class="kpis">
     ${kpi(D.smells, "smells reported")}${Object.entries(D.by_tool || {}).map(([t, v]) => kpi(v, "by " + t)).join("")}
     ${kpi((T.decisions || {}).keep, "kept after triage")}${kpi((T.decisions || {}).drop, "dropped by triage")}
-    ${kpi(P.groups ?? T.groups, "groups planned")}${kpi(P.with_plan, "groups with a plan")}</div></div>`;
+    ${kpi(P.groups ?? T.groups, "groups planned")}${kpi(P.with_plan, "groups with a plan")}${P.detector && P.detector.targets ? kpi(`${P.detector.removed}/${P.detector.targets}`, "detector cycle smells removed by the plans (simulated)") : ""}</div></div>`;
   if (P.groups) {
     h += `<div class="card sec"><h2>Outcome of every group</h2><div class="kpis">${Object.entries(O).map(([k, v]) => kpi(v, k)).join("")}</div>
       <div style="overflow:auto;margin-top:12px"><table><tr><th style="text-align:left">smell type</th><th>groups</th>${Object.keys(O).map(k => `<th>${esc(k)}</th>`).join("")}</tr>

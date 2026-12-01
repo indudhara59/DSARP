@@ -502,6 +502,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             out = merge_shards(d)
             print(f"{d.name}: {len(out)} verified groups merged into {d / 'verify' / 'verification.json'}")
         return 0
+    if (args.workers or 1) > 1 and not args.shard:
+        return _verify_workers(args)
     shard = None
     if args.shard:
         i, n = (int(x) for x in args.shard.split("/"))
@@ -531,6 +533,32 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         v.run(args.groups, set(args.group) if args.group else None)
         print(f"  written: {d / 'verify'}")
     return 0
+
+
+def _verify_workers(args: argparse.Namespace) -> int:
+    """``--workers N``: N verify processes on this machine (shards i/N), then their results merged."""
+    import subprocess
+
+    from .verify.run import merge_shards
+    argv, skip = [], False
+    for a in sys.argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if a == "--workers":
+            skip = True
+            continue
+        if a.startswith("--workers="):
+            continue
+        argv.append(a)
+    n = args.workers
+    print(f"verifying with {n} workers (shards 0/{n} .. {n - 1}/{n})", flush=True)
+    procs = [subprocess.Popen([sys.executable, "-m", "dsarp.cli", *argv, "--shard", f"{i}/{n}"]) for i in range(n)]
+    codes = [p.wait() for p in procs]
+    for d in map(Path, args.results):
+        out = merge_shards(d)
+        print(f"{d.name}: {len(out)} verified groups merged into {d / 'verify' / 'verification.json'}")
+    return max(codes)
 
 
 def _detector_cmds(args: argparse.Namespace) -> dict[str, str]:
@@ -666,7 +694,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                                           None if args.max_api_breaks < 0 else args.max_api_breaks),
                           compat=args.compat, no_widening=args.no_widening,
                           pareto=args.pareto, pareto_evals=args.pareto_evals, min_benefit=args.min_benefit,
-                          relax=args.relax, joint=args.joint)
+                          relax=args.relax, joint=args.joint, breaker=args.breaker, order=args.order)
         if affinity:
             print(f"  learned affinity: {affinity}")
         types = set(args.types.split(",")) if args.types else None
@@ -734,7 +762,13 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("results", nargs="+", help="result folders with model/ and triage/")
     pl.add_argument("--model", help="program model folder (default: <results>/model)")
     pl.add_argument("--out", help="output folder (default: <results>/plans)")
-    pl.add_argument("--groups", type=int, default=10, help="number of top supported groups to plan (default: 10)")
+    pl.add_argument("--groups", type=int, default=40, help="number of supported groups to plan, in the --order "
+                    "(default: 40)")
+    pl.add_argument("--breaker", choices=["auto", "never"], default="auto",
+                    help="cycle breaker: plans that remove the detectors' cycle smells one by one (default: auto)")
+    pl.add_argument("--order", choices=["smells", "priority"], default="smells",
+                    help="which groups come first: cycle groups with the most detector smells (smells, default) "
+                         "or triage priority")
     pl.add_argument("--types", help="comma-separated smell types (default: all supported): cyclic_dependency, "
                     "unstable_dependency, hub_like_dependency, god_component, feature_concentration, "
                     "scattered_functionality; class-level ones as cyclic_dependency:class, hub_like_dependency:class")
@@ -928,6 +962,8 @@ def build_parser() -> argparse.ArgumentParser:
     ve.add_argument("--shard", help="i/n: verify only every n-th group starting at i (parallel Slurm jobs); "
                     "then run dsarp verify --merge")
     ve.add_argument("--merge", action="store_true", help="merge the results of all shards into verification.json")
+    ve.add_argument("--workers", type=int, default=1, help="verify N groups at the same time on this machine "
+                    "(N shards, merged at the end; give the job about 8 CPUs and 16G of memory per worker)")
     ve.add_argument("--allow-partial-baseline", action="store_true", help="verify against a partial baseline "
                     "(exploration only: no plan is proven then)")
     ve.add_argument("--allow-untested", action="store_true", help="accept fixes that build but that no test runs "

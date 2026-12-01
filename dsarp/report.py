@@ -136,6 +136,10 @@ def build(results: str | Path) -> str:
              ("kept after triage", decisions.get("keep", "")), ("groups planned", len(groups)),
              ("not a smell at this commit", counts["not a smell at this commit"]),
              ("with a usable plan", f"{usable}/{real}")]
+    planned = planned_detector(groups)
+    if planned["targets"]:
+        cards.append(("detector cycle smells the recommended plans remove (simulated)",
+                      f"{planned['removed']}/{planned['targets']}"))
     if verify:
         acc = sum(1 for g in groups if accepted(vmap.get(g["group_id"])))
         built = sum(1 for v in verify if (v.get("build") or {}).get("status") not in (None, "not built"))
@@ -193,6 +197,7 @@ def build(results: str | Path) -> str:
                    "checked by": (v.get("build") or {}).get("check", "") if v else "",
                    "public API changed": (v.get("api_breaks") or {}).get("count", "") if v else
                    ((p or {}).get("checks") or {}).get("api_breaks", ""),
+                   "detector smells removed (planned)": _planned(g, p),
                    "detector smells removed (verified)": _group_detector(v),
                    "smell before → after (verified)": (f"{_brief(v.get('target_before'))} → "
                                                        f"{_brief(v.get('target_after'))}") if v.get("target_after") else "",
@@ -377,3 +382,22 @@ def _group_detector(v: dict) -> str:
     if not g.get("checked"):
         return ""
     return f"{g['removed']}/{g['checked']}" + (f" (+{g['smaller']} smaller)" if g.get("smaller") else "")
+
+
+def planned_detector(groups: list[dict]) -> dict:
+    """Detector cycle smells of the planned groups and how many the recommended plans remove (simulated)."""
+    targets = removed = 0
+    for g in groups:
+        rec = next((p for p in g.get("plans", []) if p["name"] == g.get("recommended")), None)
+        d = (rec or {}).get("detector") or {}
+        t = d.get("targets") or (g.get("breaker") or {}).get("targets") or 0
+        targets += t
+        removed += d.get("removed") or 0
+    return {"targets": targets, "removed": removed}
+
+
+def _planned(g: dict, p: dict | None) -> str:
+    d = (p or {}).get("detector") or {}
+    if not d.get("targets"):
+        return ""
+    return f"{d['removed']}/{d['targets']}" + (f" (+{d['smaller']} smaller)" if d.get("smaller") else "")

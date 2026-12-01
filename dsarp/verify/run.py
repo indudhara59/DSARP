@@ -651,9 +651,15 @@ BUILD_FAILURES = ("breaks the build", "breaks tests", "tests did not finish")
 
 
 def _improved(r: dict) -> bool:
+    """The group's measure went down, or a detector smell of the group is gone (removed or smaller)."""
     tb, ta = r.get("target_before") or {}, r.get("target_after") or {}
     return any(isinstance(v, (int, float)) and isinstance(ta.get(k), (int, float)) and ta[k] < v
-               for k, v in tb.items() if k != "present")
+               for k, v in tb.items() if k != "present") or bool(r.get("detector_removed") or r.get("detector_smaller"))
+
+
+def _all_detector_smells_removed(r: dict) -> bool:
+    g = ((r.get("detector_smells") or {}).get("in_group")) or {}
+    return bool(g.get("checked")) and g.get("removed") == g.get("checked")
 
 
 LEVELS = {
@@ -702,7 +708,8 @@ def final_status(r: dict, max_api_breaks: int | None = None, allow_untested: boo
         kinds = ", ".join(f"{len(n['elements'])} {n['level']} {n['type'].replace('_', ' ')}"
                           for n in r.get("new_smells", []))
         return "made_worse", False, f"new smells on the compiled code: {kinds}"
-    st = "removed" if r.get("target_removed") else "reduced" if _improved(r) else "no_effect"
+    st = "removed" if r.get("target_removed") or _all_detector_smells_removed(r) else \
+        "reduced" if _improved(r) else "no_effect"
     if st == "no_effect":
         return st, False, "the smell is unchanged on the compiled code"
     why = []

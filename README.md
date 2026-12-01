@@ -925,6 +925,54 @@ fail after a change (and after the re-runs for flaky tests), the same build and 
 unchanged code. Tests that fail there too do not count against the change (`build.control` in the record).
 `--no-control-runs` switches this off.
 
+### 7d6. Cycle breaker: removing the detectors' cycle smells one by one (version 0.18)
+
+The detectors report cycles one by one (Struts: 281 cycles in Arcan alone), and most of them are small, but
+triage plans every cycle of one strongly connected component as one group, measured as a whole. The **cycle
+breaker** (`dsarp/plan/breaker.py`) plans against the detector's smells themselves:
+
+* **Targets**: every cycle smell of the group, checked on the dependencies the detector saw (production code,
+  or all code when the cycle exists only through test classes, as Arcan counts a package with its test
+  classes). Struts: 146 of 244 package cycles exist only through test code.
+* **Cuts**: for every dependency inside a target cycle, the ways to remove it completely:
+  * move the classes that cause it (at most three) to the package they use, or to the package they depend on
+    most;
+  * move the classes it points to (at most three) to the package that uses them;
+  * remove each class dependency behind it with the class-level operations: remove an unused import; move
+    static members or constants (a new constants class next to the owner, with deprecated aliases); move instance
+    methods; extract an interface into the client's package (dependency inversion, blocked when the provider is
+    created by an injection container DSARP cannot see).
+
+  Test code is never changed; widely used public API (`api_policy`) stays in place; classes never move
+  between build modules.
+* **Master problem** (CP-SAT, or HiGHS): binary `x` per cut, `y` per dependency (cut only if a chosen cut
+  removes it), `z` per target smell with `z <= sum of y` over every known cycle among its elements; maximise the
+  smells removed, then minimise the change (lexicographic); public API limit; one change per element.
+* **Benders loop** on the whole-repository simulation: a target that still has a cycle adds that cycle (a cycle
+  through a dependency a chosen cut created holds only while that cut is chosen); a cut that brings back a
+  dependency another cut removes is learnt as a conflict; a set that creates a new smell becomes a no-good
+  (smallest failing subset by delta debugging) and is also repaired directly (a clean subset, most useful cut
+  first). Every clean set is an incumbent; the best one is kept.
+
+Plans `break_max`, `break_mid` (at most half its change) and `break_min` (the smallest change that removes at
+least one detector smell) join the other planners' plans. Every plan of a cycle group records how many of the
+group's detector smells it removes (`detector` in `plans.json`, shown in `report.md` and the HTML report), and
+the recommended plan is the acceptable plan that removes the most detector smells, then the best score. A plan
+that removes at least one detector smell completely, without new smells and within the API limit, is
+acceptable even if the group's own measure changes little. In verification, a plan that removes or shrinks a
+detector smell of its group counts as reduced, and one that removes all of them as removed.
+
+**Order of the groups** (`--order`, default `smells`): cycle groups with the most detector smells first, then
+the other groups by triage priority; `--order priority` restores the triage order. The default number of planned
+groups is 40. `--breaker never` switches the cycle breaker off.
+
+**Parallel verification** (`dsarp verify --workers N`, web: Verify → workers): N groups verified at the same time
+on one machine (N shards, merged at the end); give the job about 8 CPUs and 16G of memory per worker.
+
+On Struts (compiler-only, local run of the planner): the largest cycle group (41 packages, 216 detector cycles
+found on the code) went from 2 detector cycles removed to about 20 removed and 90 broken into smaller cycles;
+2-package cycle groups are removed completely.
+
 ### Supported detector output
 
 * **Arcan**: `smell-characteristics.csv`, `smell-affects.csv`, `component-metrics.csv`.
