@@ -88,12 +88,17 @@ def build_env(repo: str | Path) -> dict[str, str] | None:
 
 # ------------------------------------------------------------------ modules and reports
 def modules_with_tests(repo: Path) -> list[str]:
-    """Build modules (relative folders) that contain test sources."""
+    """Build modules (relative folders) that contain test sources and that the default build includes (Maven:
+    reachable through ``<modules>`` from the root pom; a module built only on its own never runs its tests)."""
+    repo = Path(repo)
+    reactor = bld.default_reactor(repo)
     out = set()
     for d in repo.glob("**/src/test/java"):
         if any(p in bld.SKIP_PARTS for p in d.parts) or not any(d.glob("**/*.java")):
             continue
-        out.add(d.parents[2].relative_to(repo).as_posix() or ".")
+        m = d.parents[2].relative_to(repo).as_posix() or "."
+        if reactor is None or m in reactor or not (repo / m / "pom.xml").is_file():
+            out.add(m)                                  # (a folder without its own pom is not a Maven module)
     return sorted(out)
 
 
