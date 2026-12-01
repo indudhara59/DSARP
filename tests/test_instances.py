@@ -126,3 +126,26 @@ def test_cycle_breaker_plans_remove_the_detector_cycle(project):
     # the planner's order puts cycle groups with the most detector smells first
     assert p.select(5).iloc[0]["type"] == "cyclic_dependency"
     assert Planner(project / "model", project / "triage", log=lambda *_: None, breaker="never").breaker() is None
+
+
+def test_test_failures_learnt_before_control_runs_are_not_trusted(tmp_path):
+    import json
+    from dsarp.lessons import Lessons
+    (tmp_path / "lessons.json").write_text(json.dumps({
+        "banned": {"move_class:a.X->b": {"reason": "breaks tests", "source": "tests"},
+                   "move_class:a.Y->b": {"reason": "breaks tests", "source": "tests", "control": True},
+                   "move_class:a.Z->b": {"reason": "compile errors", "source": "compile"}},
+        "banned_sets": [{"steps": ["s1", "s2"], "reason": "breaks tests", "source": "tests"}], "risky": {}, "log": []}))
+    les = Lessons(tmp_path)
+    assert set(les.data["banned"]) == {"move_class:a.Y->b", "move_class:a.Z->b"} and les.data["banned_sets"] == []
+    les.learn({"group_id": "G", "status": "breaks tests", "build": {"reason": "x", "control": {"tests_run": 3}}},
+              [{"op": "move_class", "class": "a.W", "to_package": "b"}], [])
+    assert les.data["banned"]["move_class:a.W->b"]["control"] is True
+
+
+def test_verify_tries_the_plans_that_remove_the_most_detector_smells_first():
+    from dsarp.verify.run import _acceptable
+    breaker = {"operations": [{}], "score": -0.01, "benefit": 0.01, "detector": {"removed": 3}, "checks": {}}
+    assert _acceptable(breaker)
+    assert not _acceptable({**breaker, "new_smell_count": 1})
+    assert not _acceptable({**breaker, "detector": {"removed": 0}})

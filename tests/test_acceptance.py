@@ -142,6 +142,24 @@ def test_public_api_breaks_are_counted_like_an_api_checker():
     assert (st["count"], st["covered_by_stubs"]) == (1, 1)
 
 
+def test_signatures_and_subtypes_naming_a_moved_type_count_as_api_changes():
+    types = pd.DataFrame({"type": ["a.X", "a.Y", "a.Z"], "top_level": ["a.X", "a.Y", "a.Z"], "api": [True] * 3,
+                          "kind": ["interface", "class", "class"], "final": [False] * 3})
+    members = pd.DataFrame({"member": ["a.Y#use(a.X)", "a.Y#x", "a.Y#hidden(a.X)"],
+                            "owner": ["a.Y"] * 3, "api": [True, True, False], "kind": ["method", "field", "method"],
+                            "visibility": ["public", "public", "private"]})
+    deps = pd.DataFrame({"source": ["a.Y#use(a.X)", "a.Y#x", "a.Y#hidden(a.X)", "a.Z"],
+                         "target_type": ["a.X"] * 4, "source_type": ["a.Y", "a.Y", "a.Y", "a.Z"],
+                         "kind": ["param_type", "field_type", "param_type", "implements"]})
+    idx = ApiIndex(SimpleNamespace(types=types, members=members, deps=deps))
+    # a stub keeps the old name of X, but Y#use, Y#x (public signatures) and Z (implements X) still change
+    st = idx.breaks([{"op": "move_class", "class": "a.X"}], compat="stubs")
+    assert (st["count"], st["covered_by_stubs"]) == (3, 1)
+    # moving Y along: its own members are counted as part of Y, not twice
+    both = idx.breaks([{"op": "move_class", "class": "a.X"}, {"op": "move_class", "class": "a.Y"}])
+    assert both["count"] == 1 + 1 + 2 + 1          # X, Y, Y's two public members, Z
+
+
 def _comp(types, deps):
     t = pd.DataFrame(types, columns=["type", "top_level", "package", "file"])
     d = pd.DataFrame(deps, columns=["source", "target"])
