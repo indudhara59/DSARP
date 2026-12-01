@@ -132,6 +132,10 @@ def test_verifier_compiles_drops_breaking_operation_and_detects_again(project):
     assert rec["dropped_operations"][0]["op"] == "delete_member"          # callers still use legacy()
     assert rec["new_errors_full_plan"] > 0
     assert rec["target_removed"] and rec["prediction_matches"]
+    # the detector's own smell (arcan:1, the cycle core <-> util), checked one by one on the compiled code
+    ds = rec["detector_smells"]
+    assert ds["all"]["checked"] == 1 and ds["all"]["removed"] == 1 and ds["removed_ids"] == ["arcan:1"]
+    assert rec["detector_removed_repository"] == 1 and rec["detector_checked"] == 0      # G-test is no triage group
     out = project / "verify" / "G-test"
     assert "rename" in (out / "plan.patch").read_text()
     assert "ChangeType" in (out / "rewrite.yml").read_text()

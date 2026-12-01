@@ -275,6 +275,10 @@ class Combiner:
                                   "removed": m["target_removed"]})
             prod_after = self.v._production_after(res, all_ops)
             whole = {"before": _whole(base, self.v.prod_files), "after": _whole(comp, prod_after)}
+            from .run import _renamed
+            result["detector_smells"] = self.v.detector_smells(
+                comp, prod_after, _renamed(all_ops), {p["group_id"]: bool(p["removed"]) for p in per_group},
+                {p["group_id"] for p in per_group})
             # the real detectors on the original and on the combined code (same tool version for both)
             for tool, command in (detector_cmds or {}).items():
                 from .detectors import run_detector

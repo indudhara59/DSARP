@@ -898,6 +898,33 @@ affinity matters: with the fixed weights the hybrid scores 0.33 instead of
 which one score weight is halved or increased by half. These are short local
 runs; run the full evaluation on the cluster (`slurm/evaluate_array.sbatch`).
 
+### 7d5. Detector smells counted one by one; control runs for failing tests (version 0.17)
+
+Triage plans overlapping detector smells together (all cycles of one strongly connected component form one
+group), so a group measure such as "packages on the cycle 41 -> 40" hides what a plan did to the smells as the
+detectors count them. Verify now checks **every detector smell triage kept, one by one, on the compiled code**
+(`dsarp/verify/instances.py`):
+
+| smell | still present when |
+|---|---|
+| cyclic dependency (package, class) | its elements still form one cycle (the subgraph they induce is strongly connected); checked on the production code, or on all code when the cycle exists only through test classes (Arcan counts a package with its test classes) |
+| unstable, hub-like dependency | the central element still meets the tool's rule, with the thresholds it is found with on the original code |
+| god component, feature concentration | Designite's rules (more than 30 types; LCC) |
+| scattered functionality | the group's own measure |
+
+Each smell is **removed** (no cycle left among its elements), **smaller** (the reported cycle is gone, a smaller
+cycle among some of its elements remains), **present**, or **not reproduced** (not found on the original compiled
+code with these rules; left out of the counts). Every verified plan records the counts for its group and for
+the whole repository (`detector_smells` in `verify/verification.json`; `detector_removed`, `detector_checked` in
+`verify/summary.csv`); the combined plan records them for all plans together. The report, the statistics and the
+web interface show "detector smells removed by accepted fixes (of N checked)", each smell counted once.
+
+**Control runs.** The baseline runs the whole test suite; a test that passes there can fail when only the tests
+that use a changed class run (state shared between tests, resources another module builds). When tests still
+fail after a change (and after the re-runs for flaky tests), the same build and test selection runs on the
+unchanged code. Tests that fail there too do not count against the change (`build.control` in the record).
+`--no-control-runs` switches this off.
+
 ### Supported detector output
 
 * **Arcan**: `smell-characteristics.csv`, `smell-affects.csv`, `component-metrics.csv`.

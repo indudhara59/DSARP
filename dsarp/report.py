@@ -150,6 +150,14 @@ def build(results: str | Path) -> str:
                   ("make it worse", counts["makes it worse"]),
                   ("not applicable on the code", counts["not applicable"]),
                   ("built with the project's build", f"{built}/{len(verify)}")]
+        ds = detector_totals(verify)
+        if ds:
+            cards.insert(0, ("detector smells removed by accepted fixes (of " + str(ds["checked"]) + " checked)",
+                             str(ds["removed"]) + (f" (+{ds['smaller']} smaller)" if ds["smaller"] else "")))
+        comb = _read(r / "combined" / "combined.json")
+        cds = (comb or {}).get("detector_smells", {}).get("all") if isinstance(comb, dict) else None
+        if cds and cds.get("checked"):
+            cards.insert(1, ("detector smells removed by the combined plan", f"{cds['removed']}/{cds['checked']}"))
     cards += [("no safe plan", counts["no safe plan"]), ("needs a design change", counts["needs a design change"])]
     parts.append("<div class='cards'>" + "".join(f"<div class='card'><b>{html.escape(str(v))}</b>{k}</div>"
                                                 for k, v in cards) + "</div>")
@@ -185,6 +193,7 @@ def build(results: str | Path) -> str:
                    "checked by": (v.get("build") or {}).get("check", "") if v else "",
                    "public API changed": (v.get("api_breaks") or {}).get("count", "") if v else
                    ((p or {}).get("checks") or {}).get("api_breaks", ""),
+                   "detector smells removed (verified)": _group_detector(v),
                    "smell before → after (verified)": (f"{_brief(v.get('target_before'))} → "
                                                        f"{_brief(v.get('target_after'))}") if v.get("target_after") else "",
                    "reason": (v.get("why_not_accepted", "") if v else "") if name else
@@ -211,6 +220,15 @@ def build(results: str | Path) -> str:
                          f"<li>smell before: <code>{html.escape(json.dumps(v.get('target_before')))}</code>, after: "
                          f"<code>{html.escape(json.dumps(v.get('target_after')))}</code>; simulation predicted "
                          f"<code>{html.escape(json.dumps(v.get('predicted_after')))}</code></li>")
+            d = v.get("detector_smells") or {}
+            if (d.get("all") or {}).get("checked"):
+                from .verify.instances import describe
+                g_ = d.get("in_group") or {}
+                parts.append("<li>detector smells, checked one by one on the compiled code: <b>"
+                             + html.escape(describe(g_) or "none of this group's smells could be checked")
+                             + "</b> in this group; " + html.escape(describe(d["all"])) + " in the whole repository"
+                             + (f" ({g_['not_reproduced']} of the group not reproduced on the code)"
+                                if g_.get("not_reproduced") else "") + "</li>")
             if len(v.get("tried", [])) > 1:
                 parts.append("<li>plans tried on the code: " + "; ".join(
                     f"{html.escape(str(t['plan']))}: {t.get('kept')}/{t.get('operations')} steps compile"
@@ -223,6 +241,13 @@ def build(results: str | Path) -> str:
                              f"{html.escape(str(b.get('status')))}</span>: {html.escape(str(b.get('reason', '')))}"
                              + (f" ({b.get('tests_selected')} tests selected)" if b.get("tests_selected") else "")
                              + "</li>")
+                c = b.get("control") or {}
+                if c:
+                    parts.append(f"<li>control run on the unchanged code (same build and tests): "
+                                 f"{c.get('tests_run', 0)} tests ran, {len(c.get('failing', []))} failed"
+                                 + (f"; {len(c['also_fail_unchanged'])} of the failures after the change also fail "
+                                    "there and do not count" if c.get("also_fail_unchanged") else "")
+                                 + (f"; {html.escape(c['note'])}" if c.get("note") else "") + "</li>")
             if v.get("new_smells"):
                 parts.append("<li>new smells on the compiled code: <span class='bad'>" + "; ".join(
                     f"{html.escape(n['level'])} {html.escape(n['type'].replace('_', ' '))}: "
@@ -332,3 +357,23 @@ def write(results: str | Path) -> Path:
     p = Path(results) / "report.html"
     p.write_text(build(results), encoding="utf-8")
     return p
+
+
+def detector_totals(verify: list[dict]) -> dict:
+    """Detector smells removed by at least one accepted fix (each smell counted once)."""
+    checked, removed, smaller = 0, set(), set()
+    for v in verify:
+        d = (v.get("detector_smells") or {})
+        a = d.get("all") or {}
+        checked = max(checked, a.get("checked", 0))
+        if v.get("accepted"):
+            removed |= set(d.get("removed_ids", []))
+            smaller |= set(d.get("smaller_ids", []))
+    return {"checked": checked, "removed": len(removed), "smaller": len(smaller - removed)} if checked else {}
+
+
+def _group_detector(v: dict) -> str:
+    g = ((v or {}).get("detector_smells") or {}).get("in_group") or {}
+    if not g.get("checked"):
+        return ""
+    return f"{g['removed']}/{g['checked']}" + (f" (+{g['smaller']} smaller)" if g.get("smaller") else "")

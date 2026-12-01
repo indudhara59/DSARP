@@ -129,6 +129,10 @@ def numbers(res: Path) -> dict:
                          "new_smells": sum(1 for v in vj if v.get("new_smells_count")),
                          "over_api_limit": sum(1 for v in vj if "public types and members" in
                                                (v.get("why_not_accepted") or ""))}
+        from ..report import detector_totals
+        ds = detector_totals(vj)
+        if ds:
+            out["verify"]["detector_smells"] = ds
     comb = _json(res / "combined" / "combined.json") or {}
     if comb.get("whole_repository"):
         out["combined"] = {"plans_applied": len(comb.get("plans_applied", [])), "operations": comb.get("operations"),
@@ -136,7 +140,8 @@ def numbers(res: Path) -> dict:
                            "left_out": len(comb.get("conflicts", [])) + len(comb.get("interfering", []))
                            + len(comb.get("plans_dropped_by_compiler", [])),
                            "before": comb["whole_repository"].get("before"),
-                           "after": comb["whole_repository"].get("after")}
+                           "after": comb["whole_repository"].get("after"),
+                           "detector_smells": (comb.get("detector_smells") or {}).get("all")}
     hist = _json(res / "evaluation" / "history.json") or {}
     if hist:
         out["history"] = {"later_commits": hist.get("later_commits"), "checked": hist.get("checked"),
