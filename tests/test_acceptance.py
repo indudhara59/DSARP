@@ -503,3 +503,21 @@ def test_a_module_whose_tests_are_all_excluded_keeps_the_baseline_complete(suite
     (suite / "SKIPB").write_text("")                                     # b's tests did not run and b has no classes
     r = bsl.run(suite, tmp_path / "out2", "maven", timeout=60, log=lambda *_: None)
     assert not r["complete"] and r["missing_modules"] == ["b"]
+
+
+def test_a_test_run_that_stops_in_its_first_module_is_reported_not_hidden(suite, tmp_path):
+    from dsarp.verify import baseline as bsl
+    (suite / "mvnw.real").write_text((suite / "mvnw").read_text())
+    (suite / "mvnw.real").chmod(0o755)
+    # compiling works; the test run stops at once (an offline provider is missing) and writes no reports
+    (suite / "mvnw").write_text('#!/bin/sh\ncase "$*" in *skipTests*) exec ./mvnw.real "$@";; esac\n'
+                                'for m in a b c; do mkdir -p $m/target/test-classes && printf x > '
+                                '$m/target/test-classes/X.class; done\n'
+                                'echo "[ERROR] Failed to execute goal surefire:test on project a: Cannot access central in '
+                                'offline mode and the artifact surefire-junit-platform has not been downloaded from it '
+                                'before."\nexit 1\n')
+    r = bsl.run(suite, tmp_path / "out", "maven", timeout=60, log=lambda *_: None)
+    assert not r["complete"] and r["tests_run"] == 0
+    assert r["modules_without_unit_tests"] == [] and r["missing_modules"]       # not hidden as "no unit tests"
+    assert any("no test ran: Failed to execute goal" in x for x in r["reasons"])
+    assert any("prepare-build again" in x for x in r["reasons"])

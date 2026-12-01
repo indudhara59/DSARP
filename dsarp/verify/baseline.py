@@ -161,7 +161,8 @@ def run(repo: str | Path, out_dir: str | Path, tool: str = "auto", timeout: int 
     missing = sorted(set(res["modules_with_tests"]) - set(res["modules_reported"]))
     # a module whose test classes were compiled but that ran no test is configured that way (all its tests are
     # integration tests excluded from the unit test run, e.g. ``<exclude>it/**</exclude>``): not a gap
-    res["modules_without_unit_tests"] = [m for m in missing if finished and test_classes_built(repo, m)]
+    # (only when tests ran at all: a test run that stopped in its first module leaves every module without reports)
+    res["modules_without_unit_tests"] = [m for m in missing if finished and run_n > 0 and test_classes_built(repo, m)]
     res["missing_modules"] = [m for m in missing if m not in res["modules_without_unit_tests"]]
     if not finished:
         res["reasons"].append(f"the test suite did not finish within {timeout} s")
@@ -169,7 +170,11 @@ def run(repo: str | Path, out_dir: str | Path, tool: str = "auto", timeout: int 
         res["reasons"].append(f"{len(res['missing_modules'])} modules with tests produced no test report "
                               f"(e.g. {res['missing_modules'][0]}): their tests did not run")
     if run_n == 0:
-        res["reasons"].append("no test ran")
+        err = next((ln for ln in out.splitlines() if ln.startswith("[ERROR]") and "Failed to execute" in ln), "")
+        res["reasons"].append("no test ran" + (f": {err[8:300]}" if err else ""))
+        if "offline" in err and "has not been downloaded" in err:
+            res["reasons"].append("a test dependency was not downloaded: run dsarp prepare-build again (0.18.4 or "
+                                  "newer runs one test per module so that the test runner is downloaded)")
     if coverage:
         cov = read_coverage(repo)
         if len(cov):

@@ -178,3 +178,26 @@ def test_assembly_runs_when_a_module_needs_an_archive_another_module_assembles(t
     (other / "pom.xml").write_text(pom.format(a="x", deps="<dependencies><dependency><artifactId>junit</artifactId>"
                                                          "<type>zip</type></dependency></dependencies>"))
     assert "-Dassembly.skipAssembly=true" in bld.skip_checks(other)        # an outside archive: skip as before
+
+
+def test_prepare_runs_one_small_test_per_module_and_fetches_test_providers(tmp_path, monkeypatch):
+    from dsarp.verify import build as bld
+    t = tmp_path / "core" / "src" / "test" / "java" / "a"
+    t.mkdir(parents=True)
+    (t / "BigTest.java").write_text("class BigTest { @Test void a() {} " + "// x\n" * 50 + "}")
+    (t / "SmallTest.java").write_text("class SmallTest { @Test void a() {} }")
+    (t / "AbstractBaseTest.java").write_text("abstract class AbstractBaseTest { @Test void a() {} }")
+    (t / "Helper.java").write_text("class Helper {}")
+    (tmp_path / "core" / "pom.xml").write_text("<project/>")
+    assert bld.sample_tests(tmp_path) == ["SmallTest"]
+    m2 = tmp_path / "m2"
+    for d in ("org/apache/maven/plugins/maven-surefire-plugin/3.5.4", "org/junit/platform/junit-platform-commons/1.11.0",
+              "org/apache/maven/plugins/maven-failsafe-plugin/3.2.5"):
+        (m2 / d).mkdir(parents=True)
+        (m2 / d / "x.jar").write_text("")
+    monkeypatch.setenv("DSARP_MAVEN_REPO", str(m2))
+    arts = {c[-2].split("=", 1)[1] for c in bld.provider_fetch_commands(tmp_path)}
+    assert "org.apache.maven.surefire:surefire-junit-platform:3.5.4" in arts
+    assert "org.apache.maven.surefire:surefire-junit4:3.2.5" in arts
+    assert "org.junit.platform:junit-platform-launcher:1.11.0" in arts
+    assert all("-N" in c and "-o" not in c for c in bld.provider_fetch_commands(tmp_path))
