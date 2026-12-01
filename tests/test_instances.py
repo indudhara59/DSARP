@@ -201,3 +201,35 @@ def test_prepare_runs_one_small_test_per_module_and_fetches_test_providers(tmp_p
     assert "org.apache.maven.surefire:surefire-junit4:3.2.5" in arts
     assert "org.junit.platform:junit-platform-launcher:1.11.0" in arts
     assert all("-N" in c and "-o" not in c for c in bld.provider_fetch_commands(tmp_path))
+
+
+def test_build_errors_are_kept_compiler_messages_first():
+    from dsarp.verify import build as bld
+    log = ("[INFO] x\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile\n"
+           "[ERROR] /w/core/src/main/java/a/B.java:[12,8] package a.c does not exist\n[ERROR] \n"
+           "[ERROR] -> [Help 1]\n[ERROR] Re-run Maven using the -X switch\n")
+    e = bld.error_lines(log)
+    assert e[0].endswith("B.java:[12,8] package a.c does not exist") and len(e) == 2
+    after = bld.BuildResult("maven", False, [], 1.0, compiled=False, error="compilation failed", errors=e)
+    base = bld.BuildResult("maven", True, [], 1.0, compiled=True)
+    r = bld.compare(base, after)
+    assert r["status"] == "breaks the build" and "package a.c does not exist" in r["reason"]
+
+
+def test_verify_drops_the_step_that_creates_a_new_smell():
+    from types import SimpleNamespace
+    from dsarp.verify.run import Verifier
+    ops = [{"op": "move_class", "class": f"a.C{i}"} for i in range(3)]
+
+    def attempt(ws, o, c, out):
+        return True, SimpleNamespace(ops=o), None, None
+
+    def measure(group, res, comp, o):
+        names = {x["class"] for x in o}
+        bad = "a.C1" in names                                # step 2 creates the new smell
+        return {"new_smells_count": int(bad), "target_before": {"n": 5}, "target_after": {"n": 5 - len(o)}}
+    v = SimpleNamespace(_attempt=attempt, measure=measure, log=lambda *_: None)
+    compiles = {"n": 0}
+    from pathlib import Path
+    j = Verifier._smell_culprit(v, None, {"group_id": "G"}, ops, [{}] * 3, [0, 1, 2], Path("/tmp"), compiles)
+    assert j == 1 and compiles["n"] == 2                    # tried step 3 (still bad), then step 2 (clean)

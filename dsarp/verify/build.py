@@ -36,12 +36,14 @@ class BuildResult:
     tests_run: int = 0
     failing: list[str] = field(default_factory=list)   # failing tests, as Class#method (or Class)
     error: str = ""                # why the build could not run at all
+    errors: list[str] = field(default_factory=list)    # the build's error lines (compiler messages first)
+    log_full: str = ""             # the end of the build output (verify writes it to build.log)
 
     def as_dict(self) -> dict:
         return {"tool": self.tool, "ok": self.ok, "compiled": self.compiled, "tests_selected": len(self.tests),
                 "tests_run": self.tests_run, "tests_finished": self.tests_finished, "failing": self.failing[:50],
                 "seconds": self.seconds, "command": " ".join(self.command), "error": self.error,
-                "log_tail": self.log_tail[-3000:]}
+                "errors": self.errors[:30], "log_tail": self.log_tail[-3000:]}
 
 
 MAX_TESTS = 2000
@@ -378,12 +380,17 @@ def build(repo: str | Path, modules: list[str], tests: list[str], tool: str = "a
     _clear_reports(repo)
     ok, log, finished = _run(compile_cmd, repo, timeout, env)
     res = BuildResult(tool, False, compile_cmd, 0.0, "\n".join(log.splitlines()[-40:]), tests, compiled=ok)
+    res.log_full = "\n".join(log.splitlines()[-400:])
     if not ok:
         res.error = "the build did not finish in time" if not finished else "compilation failed"
+        res.errors = error_lines(log)
     elif simple:
         ok_t, log_t, finished = _run(test_cmd, repo, test_timeout, env)
         res.command = test_cmd
         res.log_tail = "\n".join(log_t.splitlines()[-40:])
+        res.log_full = "\n".join(log_t.splitlines()[-400:])
+        if not ok_t:
+            res.errors = error_lines(log_t)
         res.tests_finished = finished
         res.tests_run, res.failing = test_reports(repo)
         if not finished:
@@ -483,6 +490,17 @@ def provider_fetch_commands(repo: str | Path) -> list[list[str]]:
                    "-Dtransitive=true"] for a in sorted(arts)]
 
 
+def error_lines(log: str) -> list[str]:
+    """The error lines of a build log, compiler messages (``File.java:[line,col] ...``) first, without Maven's
+    generic help text."""
+    errs = [ln.strip() for ln in log.splitlines()
+            if ("[ERROR]" in ln or ": error:" in ln or ln.startswith("e: ")) and "Help 1" not in ln
+            and "re-run" not in ln.lower() and "-e switch" not in ln and "-X switch" not in ln
+            and "For more information" not in ln and ln.strip() not in ("[ERROR]", "[ERROR] ")]
+    java = [e for e in errs if ".java" in e or ".kt" in e]
+    return list(dict.fromkeys(java + [e for e in errs if e not in java]))[:60]
+
+
 def compare(base: BuildResult, after: BuildResult) -> dict:
     """What a plan did to the build: ``status`` is one of not built, breaks the build, tests did not finish,
     breaks tests, builds (no tests selected) or builds and tests pass."""
@@ -497,7 +515,9 @@ def compare(base: BuildResult, after: BuildResult) -> dict:
         return out
     out["check"] = "build" + (f" and {after.tests_run} tests" if after.tests else "")
     if not after.compiled:
-        out.update(status="breaks the build", reason=after.error or "compilation failed")
+        first = after.errors[0].replace("[ERROR]", "").strip()[:240] if after.errors else ""
+        out.update(status="breaks the build", reason=(after.error or "compilation failed") + (f": {first}" if first
+                                                                                                else ""))
         return out
     if after.tests and not base.tests_finished:
         out.update(status="builds", check="build",
