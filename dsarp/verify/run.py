@@ -126,6 +126,23 @@ class Verifier:
                              set(renamed.values()) | set(res.created_types), self.packages, ws.path)
         return new.empty, res, comp, new
 
+    def _smell_culprit(self, ws: Workspace, group: dict, ops: list[dict], checks: list[dict], kept: list[int],
+                       out: Path, compiles: dict, limit: int = 8) -> int | None:
+        """The step whose removal leaves no new smell while the group's smell (or one of its detector smells) is
+        still improved; the last step first (later steps tend to build on earlier ones)."""
+        for j in list(reversed(kept))[:limit]:
+            rest = [i for i in kept if i != j]
+            ok, res, comp, _ = self._attempt(ws, [ops[i] for i in rest], [checks[i] for i in rest], out / "attempt")
+            compiles["n"] += 1
+            if not ok:
+                continue
+            m = self.measure(group, res, comp, [ops[i] for i in rest])
+            if not m.get("new_smells_count") and (m.get("target_removed") or _improved(m)):
+                self.log(f"  {group['group_id']}: dropped step {j + 1} ({ops[j]['op']} "
+                         f"{ops[j].get('class') or ops[j].get('member') or ''}): it creates a new smell")
+                return j
+        return None
+
     def _step_patches(self, ws: Workspace, out: Path, ops: list[dict], checks: list[dict], modules: list[str],
                       limit: int = 25) -> dict:
         """One patch per step of an accepted fix, so that it can be applied (and reviewed, and reverted) in small
@@ -351,6 +368,21 @@ class Verifier:
             # detection on the compiled code vs the simulation
             if kept_ops:
                 rec.update(self.measure(group, res, comp, kept_ops))
+            # a step that creates a new smell on the compiled code (the simulation did not see it) is dropped when
+            # the other steps still improve the smell without it: one compiler run per step tried
+            if kept_ops and rec.get("new_smells_count") and len(kept) > 1:
+                culprit = self._smell_culprit(ws, group, ops, checks, kept, out, compiles)
+                if culprit is not None:
+                    kept = [i for i in kept if i != culprit]
+                    dropped.append(culprit)
+                    ok, res, comp, new = self._attempt(ws, [ops[i] for i in kept], [checks[i] for i in kept],
+                                                       out / "attempt")
+                    compiles["n"] += 1
+                    kept_ops = [ops[i] for i in kept]
+                    rec.update({"kept": len(kept), "dropped": len(dropped), "compile_runs": compiles["n"],
+                                "dropped_operations": [ops[i] for i in dropped],
+                                "dropped_for_new_smell": ops[culprit]})
+                    rec.update(self.measure(group, res, comp, kept_ops))
             # patch and recipe
             patch = ws.diff()
             (out / "plan.patch").write_text(patch)
@@ -410,6 +442,9 @@ class Verifier:
                             and self.base_info:
                         cmpb = self._control(gid, modules, tests, cmpb, after_b, _renamed(kept_ops))
                     rec["build"] = {"modules": modules, "tests_selected": len(tests), **cmpb}
+                    if not after_b.ok and after_b.errors:
+                        rec["build"]["errors"] = after_b.errors[:30]
+                    (out / "build.log").write_text(after_b.log_full or after_b.log_tail)
                 rec["reflection"] = reflection_gate(ws.path, res, kept_ops)
                 rec["coverage"] = self._coverage_of(kept_ops)
             rec["status"], rec["accepted"], rec["why_not_accepted"] = final_status(rec, self.max_api_breaks,
