@@ -110,6 +110,46 @@ SKIP_CHECKS = ["-Drat.skip=true", "-Dcheckstyle.skip=true", "-Denforcer.skip=tru
                "-Dspotbugs.skip=true", "-Dforbiddenapis.skip=true", "-Dmaven.javadoc.skip=true",
                "-Dlicense.skip=true", "-Danimal.sniffer.skip=true", "-Dspotless.check.skip=true",
                "-Dmaven.source.skip=true", "-Dgpg.skip=true", "-Dassembly.skipAssembly=true", "-Dcyclonedx.skip=true"]
+ARCHIVE_TYPES = ("zip", "tar.gz", "tgz", "tar", "tar.bz2")
+
+
+def skip_checks(repo: str | Path) -> list[str]:
+    """``SKIP_CHECKS`` for this project. Skipping the assembly plugin saves time and avoids packaging steps that
+    download things, but some projects use an archive one module assembles as a dependency of another module
+    (Apache Tika: ``tika-pipes-file-system`` as a zip); then the assembly must run, or Maven cannot resolve it."""
+    return [x for x in SKIP_CHECKS if not (x.startswith("-Dassembly.skipAssembly") and uses_assembled_archives(repo))]
+
+
+def uses_assembled_archives(repo: str | Path) -> bool:
+    """A module depends on an archive (zip, tar.gz, ...) of a module of the same build."""
+    repo = Path(repo)
+    key = ("archives", str(repo))
+    if key in _CACHE:
+        return _CACHE[key]
+    poms = [p for p in repo.rglob("pom.xml") if not (set(p.relative_to(repo).parts[:-1]) & SKIP_PARTS)]
+    texts = [_read(p) for p in poms]
+    own = set()
+    for t in texts:
+        body = re.sub(r"<parent>.*?</parent>", "", t, flags=re.S)
+        m = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", body)
+        if m:
+            own.add(m.group(1))
+    found = False
+    for t in texts:
+        for dep in re.findall(r"<dependency>(.*?)</dependency>", t, flags=re.S):
+            a = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", dep)
+            ty = re.search(r"<type>\s*([^<\s]+)\s*</type>", dep)
+            if a and ty and a.group(1) in own and ty.group(1) in ARCHIVE_TYPES:
+                found = True
+                break
+        if found:
+            break
+    _CACHE[key] = found
+    return found
+
+
+_CACHE: dict = {}
+
 # Maven phase for building: ``package`` (not ``test-compile``/``test``), because some modules produce their jar only
 # when packaging (e.g. a jar transformed or shaded by a plugin, with no sources of its own); modules that depend on
 # it in the same build would not compile otherwise. ``-DskipTests`` still compiles the tests.
@@ -293,9 +333,9 @@ def build(repo: str | Path, modules: list[str], tests: list[str], tool: str = "a
     mods = sorted({m for m in modules if m and m != "."})
     if tool == "maven":
         base = _maven(repo, offline) + (["-pl", ",".join(mods), "-am"] if mods else [])
-        compile_cmd = base + [MAVEN_BUILD, "-DskipTests"] + SKIP_CHECKS
+        compile_cmd = base + [MAVEN_BUILD, "-DskipTests"] + skip_checks(repo)
         test_cmd = base + [MAVEN_BUILD, "-Dtest=" + ",".join(simple), "-Dsurefire.failIfNoSpecifiedTests=false",
-                           "-DfailIfNoTests=false", "-Dsurefire.timeout=600"] + SKIP_CHECKS
+                           "-DfailIfNoTests=false", "-Dsurefire.timeout=600"] + skip_checks(repo)
     else:
         g = _gradle(repo, offline)
         tasks = [f":{m.replace('/', ':')}:" for m in mods] or [":"]
@@ -337,9 +377,9 @@ def prepare(repo: str | Path, tool: str = "auto", timeout: int = 7200) -> BuildR
         base = _maven(repo, offline=False, whole=True)
         from .baseline import jacoco_goals
         agent, report = jacoco_goals()
-        steps = [base + [MAVEN_BUILD, "-DskipTests"] + SKIP_CHECKS,
+        steps = [base + [MAVEN_BUILD, "-DskipTests"] + skip_checks(repo),
                  base + [agent, MAVEN_BUILD, report, "-Dtest=DsarpNoSuchTest", "-Dsurefire.failIfNoSpecifiedTests=false",
-                         "-DfailIfNoTests=false"] + SKIP_CHECKS]
+                         "-DfailIfNoTests=false"] + skip_checks(repo)]
     else:
         exe = "./gradlew" if (repo / "gradlew").exists() else (shutil.which("gradle") or "gradle")
         steps = [[exe, "--console=plain", "testClasses"], [exe, "--console=plain", "test", "--tests", "DsarpNoSuchTest",

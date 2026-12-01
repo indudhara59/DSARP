@@ -160,3 +160,21 @@ def test_maven_config_comments_are_removed_while_maven_runs(tmp_path):
     ok, out, _ = bld._run(["cat", ".mvn/maven.config"], tmp_path, 30)
     assert ok and out == "-Xss4m\n-Dfoo=bar\n"
     assert cfg.read_text() == original                 # restored: never part of a patch
+
+
+def test_assembly_runs_when_a_module_needs_an_archive_another_module_assembles(tmp_path):
+    from dsarp.verify import build as bld
+    pom = "<project><artifactId>{a}</artifactId>{deps}</project>"
+    (tmp_path / "pom.xml").write_text(pom.format(a="root", deps="<modules><module>fs</module><module>fork</module>"
+                                                                 "</modules>"))
+    for d, deps in (("fs", ""), ("fork", "<dependencies><dependency><artifactId>fs</artifactId><type>zip</type>"
+                                         "</dependency></dependencies>")):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "pom.xml").write_text(pom.format(a=d, deps=deps))
+    assert bld.uses_assembled_archives(tmp_path)
+    assert "-Dassembly.skipAssembly=true" not in bld.skip_checks(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "pom.xml").write_text(pom.format(a="x", deps="<dependencies><dependency><artifactId>junit</artifactId>"
+                                                         "<type>zip</type></dependency></dependencies>"))
+    assert "-Dassembly.skipAssembly=true" in bld.skip_checks(other)        # an outside archive: skip as before
