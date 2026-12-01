@@ -377,9 +377,15 @@ def prepare(repo: str | Path, tool: str = "auto", timeout: int = 7200) -> BuildR
         base = _maven(repo, offline=False, whole=True)
         from .baseline import jacoco_goals
         agent, report = jacoco_goals()
+        # run one real test per module: Surefire downloads its test provider (JUnit 4/5, TestNG) and the JUnit
+        # platform launcher only when a test actually runs; a pattern that matches nothing leaves them missing and
+        # the offline baseline then stops in the first module ("surefire-junit-platform has not been downloaded")
+        samples = sample_tests(repo)
         steps = [base + [MAVEN_BUILD, "-DskipTests"] + skip_checks(repo),
-                 base + [agent, MAVEN_BUILD, report, "-Dtest=DsarpNoSuchTest", "-Dsurefire.failIfNoSpecifiedTests=false",
-                         "-DfailIfNoTests=false"] + skip_checks(repo)]
+                 base + ["-fae", agent, MAVEN_BUILD, report,
+                         f"-Dtest={','.join(samples) if samples else 'DsarpNoSuchTest'}",
+                         "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false",
+                         "-Dmaven.test.failure.ignore=true", "-Dsurefire.timeout=300"] + skip_checks(repo)]
     else:
         exe = "./gradlew" if (repo / "gradlew").exists() else (shutil.which("gradle") or "gradle")
         steps = [[exe, "--console=plain", "testClasses"], [exe, "--console=plain", "test", "--tests", "DsarpNoSuchTest",
@@ -392,6 +398,9 @@ def prepare(repo: str | Path, tool: str = "auto", timeout: int = 7200) -> BuildR
         if i == 0 and not ok_i:
             ok = False
             break
+    if ok and tool == "maven":                      # test providers of every Surefire/Failsafe version used
+        for cmd in provider_fetch_commands(repo):
+            _run(cmd, repo, 600, env)
     if ok:                                          # japicmp, for the API check of accepted fixes (optional)
         from . import apicheck
         if apicheck.japicmp_jar() is None:
@@ -399,6 +408,47 @@ def prepare(repo: str | Path, tool: str = "auto", timeout: int = 7200) -> BuildR
     _clear_reports(repo)
     return BuildResult(tool, ok, steps[0], round(time.time() - t0, 1), "\n".join(log.splitlines()[-40:]),
                        compiled=ok, error="" if ok else "the build failed (see the log)")
+
+
+TEST_NAME = re.compile(r"^(Test\w*|\w*Test|\w*Tests|\w*TestCase)\.java$")
+PROVIDERS = ("surefire-junit-platform", "surefire-junit4", "surefire-junit47", "surefire-testng", "surefire-junit3")
+
+
+def sample_tests(repo: str | Path) -> list[str]:
+    """One small test class per module (by Surefire's default name patterns, not abstract): running these makes
+    Surefire download everything a full test run needs, in a few minutes."""
+    from .baseline import modules_with_tests
+    repo = Path(repo)
+    out = []
+    for m in modules_with_tests(repo):
+        files = []
+        for f in (repo / m / "src" / "test" / "java").rglob("*.java"):
+            if TEST_NAME.match(f.name) and not (set(f.relative_to(repo).parts) & SKIP_PARTS):
+                text = _read(f)
+                if re.search(r"\babstract\s+class\b", text) or not re.search(r"@Test\b|extends\s+\w*TestCase", text):
+                    continue
+                files.append((len(text), f.stem))
+        if files:
+            out.append(min(files)[1])
+    return sorted(set(out))
+
+
+def provider_fetch_commands(repo: str | Path) -> list[list[str]]:
+    """Maven calls that download Surefire's test providers for every Surefire/Failsafe version in the local
+    repository, and the JUnit platform launcher for every JUnit platform version (both are resolved only when
+    tests run, so a build alone does not download them)."""
+    local = Path(os.environ.get("DSARP_MAVEN_REPO") or Path.home() / ".m2" / "repository")
+    arts = set()
+    for plugin in ("maven-surefire-plugin", "maven-failsafe-plugin"):
+        for v in (local / "org" / "apache" / "maven" / "plugins" / plugin).glob("*"):
+            if v.is_dir() and any(v.glob("*.jar")):
+                arts |= {f"org.apache.maven.surefire:{p}:{v.name}" for p in PROVIDERS}
+    for v in (local / "org" / "junit" / "platform" / "junit-platform-commons").glob("*"):
+        if v.is_dir() and any(v.glob("*.jar")):
+            arts.add(f"org.junit.platform:junit-platform-launcher:{v.name}")
+    mvn = _maven(Path(repo), offline=False)
+    return [mvn + ["-N", "org.apache.maven.plugins:maven-dependency-plugin:3.6.1:get", f"-Dartifact={a}",
+                   "-Dtransitive=true"] for a in sorted(arts)]
 
 
 def compare(base: BuildResult, after: BuildResult) -> dict:
