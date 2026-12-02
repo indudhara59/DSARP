@@ -472,6 +472,8 @@ class Planner:
         if self.relax != "never" and out.get("recommended") is None and out.get("plans"):
             self._relax(row, out)
         annotate(out, self.lessons.calibration(out["type"]), getattr(self.rf, "coverage", {}) or {})
+        from .guided import guide                  # tier B guided refactorings and tier C advice
+        guide(self.rf, out, out.get("kind") or kind_of(out["type"], out["level"]))
         return out
 
     def _relax(self, row, out: dict) -> None:
