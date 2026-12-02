@@ -260,3 +260,35 @@ def test_a_partial_build_includes_the_modules_whose_archive_another_module_copie
     bld.build(tmp_path, ["server"], [], "maven", offline=True)
     args = (tmp_path / "args.txt").read_text().split()
     assert args[args.index("-pl") + 1] == "fs,server" and "-am" in args
+
+
+def test_dependency_cutter_counts_how_many_dependencies_must_go():
+    import networkx as nx
+    from dsarp import detect as det
+    from dsarp.plan.cutter import Cutter
+    # c is stable (3 users); it depends on u1, u2 (less stable: they depend on others) and on s (more stable)
+    g = nx.DiGraph([("x1", "c"), ("x2", "c"), ("x3", "c"), ("c", "u1"), ("c", "u2"), ("c", "s"),
+                    ("u1", "z"), ("u2", "z"), ("u1", "s"), ("u2", "s"), ("x1", "s"), ("x2", "s"), ("x3", "s"), ("z", "s")])
+    designite = Cutter._unstable(g, "c", det.DESIGNITE_LIKE, "package", False)
+    assert [(sorted(e[3] for e in edges), k) for edges, k, _ in designite] == [(["u1", "u2"], 2)]   # all bad ones
+    arcan = Cutter._unstable(g, "c", det.ARCAN_LIKE, "package", False)                              # 30 %
+    # 2 of 3 bad (67 %): one cut leaves 1 of 2 (50 %), two cuts leave 0 of 1: below 30 % only after two
+    assert arcan[0][1] == 2
+    calibrated = Cutter._unstable(g, "c", det.ARCAN_CALIBRATED, "package", False)                   # 50 %
+    assert calibrated[0][1] == 2                                                                    # 1 of 2 is 50 %
+
+
+def test_hub_alternatives_cut_incoming_or_outgoing_dependencies(monkeypatch):
+    import networkx as nx
+    import pandas as pd
+    from dsarp.plan.cutter import Cutter
+    from dsarp.verify import instances as inst
+    g = nx.DiGraph([(f"i{k}", "h") for k in range(6)] + [("h", f"o{k}") for k in range(5)])
+    hubs = pd.DataFrame({"fan_in": [6], "fan_out": [5], "in_threshold": [2.0], "out_threshold": [2.0], "hub": [True]},
+                        index=["h"])
+    c = Cutter.__new__(Cutter)
+    c.base = type("B", (), {"hubs": lambda self, lv, rule: hubs})()
+    alts = Cutter._hub(c, g, "h", "arcan", "package", False)
+    # unbalanced (|in - out| >= 25 % of all) after cutting 3 incoming (3 vs 5) or 2 outgoing (6 vs 3): fewer
+    # than cutting down to the thresholds (4 incoming, 3 outgoing)
+    assert [(len(e), k) for e, k, _ in alts] == [(6, 3), (5, 2)]

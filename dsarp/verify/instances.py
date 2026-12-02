@@ -11,7 +11,8 @@ detector that reported it:
   so a cycle that exists only through test code is checked on the dependencies of all code. *Removed*: no cycle is left among them at all. *Smaller*: the reported cycle
   is gone, but some of its elements still form a smaller cycle (the detector would report that smaller cycle).
 * **unstable dependency**, **hub-like dependency**: the central element still meets the rule of the tool, with
-  the thresholds under which the smell is found on the original compiled code (:mod:`dsarp.detect`).
+  the thresholds under which the smell is found on the original compiled code (:mod:`dsarp.detect`), on the
+  production code or, if it is only found there, on all code (test code included).
 * **god component**, **feature concentration**: Designite's rules (more than 30 types; LCC), as the planner
   measures them (:mod:`dsarp.plan.extra`).
 * **scattered functionality** depends on the methods a group was planned for; it is measured per group (the
@@ -42,6 +43,12 @@ THRESHOLDS = {"arcan_calibrated": det.ARCAN_CALIBRATED, "arcan": det.ARCAN_LIKE,
 RULES = {"arcan": ("arcan_calibrated", "arcan"), "designite": ("designite", "arcan_calibrated")}
 DEFAULT_RULES = ("pipeline", "arcan", "designite")
 GONE = ("removed", "smaller")
+WITH_TESTS = "+tests"           # rule suffix: measured on the dependencies of all code, test code included
+
+
+def split_rule(rule: str) -> tuple[str, bool]:
+    """``"designite+tests"`` -> ("designite", True)."""
+    return (rule[:-len(WITH_TESTS)], True) if rule.endswith(WITH_TESTS) else (rule, False)
 
 
 @dataclass
@@ -72,13 +79,15 @@ class Code:
     def hubs(self, level: str, rule: str) -> pd.DataFrame:
         key = ("hub", level, rule)
         if key not in self._cache:
-            self._cache[key] = det.hubs(self.graph(level), THRESHOLDS[rule])
+            name, tests = split_rule(rule)
+            self._cache[key] = det.hubs(self.graph(level, tests), THRESHOLDS[name])
         return self._cache[key]
 
     def unstable(self, rule: str) -> pd.DataFrame:
         key = ("unstable", rule)
         if key not in self._cache:
-            self._cache[key] = det.unstable(self.pkg, THRESHOLDS[rule])
+            name, tests = split_rule(rule)
+            self._cache[key] = det.unstable(self.graph("package", tests), THRESHOLDS[name])
         return self._cache[key]
 
 
@@ -161,11 +170,11 @@ def reproduce(code: Code, instances: list[Instance]) -> dict[str, str | None]:
         if inst.type not in CHECKED:
             continue
         if inst.type in ("unstable_dependency", "hub_like_dependency"):
-            out[inst.smell_id] = None
-            for name in dict.fromkeys(RULES.get(inst.tool, ()) + DEFAULT_RULES):
-                if _central_rule(code, inst, name, {}):
-                    out[inst.smell_id] = name
-                    break
+            # the tool's rules on the production code first, then with the test code (Arcan and Designite count a
+            # package or class with the test code that uses it)
+            names = list(dict.fromkeys(RULES.get(inst.tool, ()) + DEFAULT_RULES))
+            out[inst.smell_id] = next((r for r in names + [n + WITH_TESTS for n in names]
+                                       if _central_rule(code, inst, r, {})), None)
         elif inst.type == "cyclic_dependency":           # production code first, then with the test code
             out[inst.smell_id] = next((r for r in ("", "with tests") if _measure(code, inst, r, {})["present"]), None)
         else:
@@ -197,7 +206,7 @@ def check(before: Code, after: Code, instances: list[Instance], rules: dict[str,
             rows.append(row)
             continue
         m = _measure(after, inst, rule, renamed)
-        if rule == "with tests":
+        if rule == "with tests" or (rule or "").endswith(WITH_TESTS):
             row["through_tests"] = True
         if m.get("present"):
             row["status"] = "present"

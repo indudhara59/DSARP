@@ -176,6 +176,7 @@ class Planner:
             raise ValueError("breaker must be auto or never; order smells or priority")
         self.breaker_mode, self.order = breaker, order
         self._breaker = None
+        self._cutter = None
         if pareto not in ("auto", "always", "never"):
             raise ValueError("pareto must be auto, always or never")
         self.pareto, self.pareto_evals, self.min_benefit = pareto, pareto_evals, min_benefit
@@ -516,8 +517,8 @@ class Planner:
         gf, info = self.prepare(row)
         out.update(info)
         if gf is None:
-            if t == "cyclic_dependency":
-                self._break(out, t, scope.get("core", []), "", None)
+            if t in ("cyclic_dependency", "unstable_dependency", "hub_like_dependency"):
+                self._break(out, t, scope.get("core", []), row["central"] if t != "cyclic_dependency" else "", None)
                 self._choose(out)
                 if out.get("recommended"):
                     out["skipped_by_planner"] = out.pop("skipped", "")
@@ -647,13 +648,29 @@ class Planner:
             self._breaker = Breaker.build(self, self.results_dir) or False
         return self._breaker or None
 
+    def cutter(self):
+        if self.breaker_mode == "never":
+            return None
+        if self._cutter is None:
+            from .cutter import Cutter
+            self._cutter = Cutter.build(self, self.results_dir) or False
+        return self._cutter or None
+
     def _break(self, out: dict, kind: str, core: list[str], central: str, ctx: dict | None) -> None:
-        """Plans that remove the group's detector cycle smells one by one (see :mod:`.breaker`), and the
-        detector smells every other plan of the group removes."""
+        """Plans that remove the group's detector smells one by one: cycles with the cycle breaker
+        (:mod:`.breaker`), unstable and hub-like dependencies with the dependency cutter (:mod:`.cutter`); and
+        the detector smells every other plan of the group removes."""
         from .pareto import clean_op
-        if kind not in ("cyclic_dependency", "cyclic_dependency:class") or self.breaker() is None:
+        base = kind.split(":")[0]
+        if base == "cyclic_dependency":
+            b = self.breaker()
+        elif base in ("unstable_dependency", "hub_like_dependency"):
+            b = self.cutter()
+        else:
             return
-        b, gid = self.breaker(), out["group_id"]
+        if b is None:
+            return
+        gid = out["group_id"]
         if not b.targets(gid):
             return
         b.max_evaluations = max(5 * self.pareto_evals, 100)
@@ -665,7 +682,8 @@ class Planner:
         for name, ops, entry in plans:
             if any(_same_ops(ops, k) for k in known):
                 continue
-            out["plans"].append({**entry, "name": name, "backend": "cpsat+simulation (cycle breaker)"})
+            out["plans"].append({**entry, "name": name, "backend": "cpsat+simulation (" + (
+                "cycle breaker" if b.prefix == "break" else "dependency cutter") + ")"})
             known.append(ops)
         for p in out["plans"]:
             if p.get("operations") and "score" in p and "detector" not in p:
