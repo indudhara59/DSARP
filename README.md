@@ -980,6 +980,28 @@ On Struts (compiler-only, local run of the planner): the largest cycle group (41
 found on the code) went from 2 detector cycles removed to about 20 removed and 90 broken into smaller cycles;
 2-package cycle groups are removed completely.
 
+### 7d7. Dependency cutter: unstable and hub-like dependencies (version 0.19)
+
+The cycle breaker's machinery applied to the two other dependency smells (`dsarp/plan/cutter.py`):
+
+* **Unstable dependency.** Arcan's degree of unstable dependency, `DoUD = bad / all` dependencies (bad: on a
+  package with higher instability `I = Ce / (Ca + Ce)`), at or above its threshold (30 %, calibrated 50 %);
+  Designite reports any bad dependency. With `b` bad of `n` dependencies and threshold `t`, `k` cuts are needed
+  with `(b - k) / (n - k) < t`, i.e. `k > (b - t n) / (1 - t)`; all `b` for Designite.
+* **Hub-like dependency** (package or class). Fan-in and fan-out above Arcan's thresholds and balanced. Two
+  ways: cut enough incoming dependencies, or enough outgoing ones, until that side is at the threshold or the two
+  differ by at least 25 % of all (whichever needs fewer cuts).
+
+Master problem (CP-SAT, or HiGHS): `x` per cut, `y` per dependency, `z` per smell, `a_j` per way;
+`sum of y over way j >= k_j a_j`, `z <= sum of a_j`; maximise smells removed, then minimise change. Benders loop
+on the whole-repository simulation: a smell still present raises `k` for its way (the instabilities or the
+thresholds moved) or learns that two cuts undo each other; new smells become no-goods, repaired directly.
+Plans `cut_max`, `cut_mid`, `cut_min`. Both smells are also checked as the detector saw them: on the production
+code, or with the test code when they exist only there (rules `<tool>+tests`), in planning and in verification.
+
+Simulated, same settings, without and with the cutter: Tika (46 unstable/hub groups) 12 → 21 groups with a plan,
+8 → 19 detector smells removed; Struts (38 groups) 18 → 20 groups, 11 → 13 removed.
+
 ### Supported detector output
 
 * **Arcan**: `smell-characteristics.csv`, `smell-affects.csv`, `component-metrics.csv`.

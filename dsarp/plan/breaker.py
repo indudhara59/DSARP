@@ -76,10 +76,14 @@ class Breaker:
 
     # ------------------------------------------------------------------ set up
 
+    prefix = "break"
+    kinds = ("cyclic_dependency",)
+    what = "cycle"
+
     @classmethod
     def build(cls, planner, results: str | Path) -> "Breaker | None":
         rf = planner.rf
-        found = [i for i in inst.load(results, rf.top) if i.type == "cyclic_dependency"]
+        found = [i for i in inst.load(results, rf.top) if i.type in cls.kinds]
         if not found:
             return None
         t = planner.model.types
@@ -262,8 +266,8 @@ class Breaker:
 
     def _single(self, cuts: list[Cut], targets: list[inst.Instance]) -> list[Cut]:
         """What each cut does alone: dependencies it removes and creates, target smells it removes."""
-        nodes = {m for i in targets for m in i.members}
         tedges = {e for i in targets for e in self._edges_of(i, self.base)}
+        nodes = {m for i in targets for m in i.members} | {x for e in tedges for x in (e[2], e[3])}
         before = self._edges_among(self.base, nodes)
         keep = []
         for c in cuts:
@@ -288,7 +292,7 @@ class Breaker:
         info = {"targets": len(targets), "not_reproduced": sum(1 for i in self.instances if i.group_id == gid)
                 - len(targets)}
         if not targets:
-            return [], {**info, "skipped": "no detector cycle of the group is found on the code"}
+            return [], {**info, "skipped": f"no detector {self.what} of the group is found on the code"}
         cuts = self._single(self.cuts(targets), targets)
         info["cuts"] = len(cuts)
         evals = {"n": 0}
@@ -311,10 +315,9 @@ class Breaker:
         info["clean_cuts"] = len(clean)
         if not clean:
             info["seconds"] = round(time.time() - t0, 1)
-            return [], {**info, "skipped": "every way to cut a dependency of these cycles creates a new smell, "
+            return [], {**info, "skipped": f"every way to cut a dependency of this {self.what} creates a new smell, "
                                            "breaks a check or changes too much public API"}
-        cycles = {i.smell_id: self._initial_cycles(i) for i in targets}
-        state = {"cuts": [], "cycles": cycles, "extra": []}
+        state = self._initial_state(targets)
         out: list[tuple[str, list[dict], dict]] = []
         try:
             self._front(out, clean, targets, state, full, acceptable_api, time_limit)
@@ -327,15 +330,21 @@ class Breaker:
     def _front(self, out, clean, targets, state, full, acceptable_api, time_limit) -> None:
         best = self._search(clean, targets, state, full, "max", None, acceptable_api, time_limit)
         if best:
-            out.append(("break_max", best[0], best[1]))
+            out.append((f"{self.prefix}_max", best[0], best[1]))
             full_cost = sum(c.cost for c in best[2])
             if len(best[2]) > 1:
                 mid = self._search(clean, targets, state, full, "max", full_cost / 2, acceptable_api, time_limit)
                 if mid and _ops_key(mid[0]) != _ops_key(best[0]):
-                    out.append(("break_mid", mid[0], mid[1]))
+                    out.append((f"{self.prefix}_mid", mid[0], mid[1]))
             low = self._search(clean, targets, state, full, "min", 1, acceptable_api, time_limit)
             if low and all(_ops_key(low[0]) != _ops_key(x[1]) for x in out):
-                out.append(("break_min", low[0], low[1]))
+                out.append((f"{self.prefix}_min", low[0], low[1]))
+
+    def _initial_state(self, targets: list[inst.Instance]) -> dict:
+        return {"cuts": [], "cycles": {i.smell_id: self._initial_cycles(i) for i in targets}, "extra": []}
+
+    def _learn(self, ops, chosen, promised, cuts, targets, state) -> bool:
+        return self._learn_cycles(ops, chosen, promised, cuts, targets, state)
 
     def _initial_cycles(self, i: inst.Instance) -> list[list[tuple]]:
         lv, wt = self._view(i)
@@ -365,29 +374,8 @@ class Breaker:
         for key, ks in conflicts.items():
             if len(ks) > 1:
                 m.add({xs[k]: 1 for k in ks}, ub=1, name=f"one change of {key}")
-        zs = {}
-        for n, i in enumerate(targets):
-            z = m.binary(f"z{n}")
-            zs[i.smell_id] = z
-            cyc_list = state["cycles"].get(i.smell_id) or []
-            if not cyc_list:
-                m.add({z: 1}, ub=0)
-            for cyc in cyc_list:
-                terms = {}
-                for e in cyc:
-                    if e in ys:
-                        terms[ys[e]] = terms.get(ys[e], 0) - 1
-                m.add({z: 1, **terms}, ub=0, name="a cycle among its elements must be cut")
-        for sid, cyc, creators in state["extra"]:            # cycles through dependencies chosen cuts created
-            if sid not in zs:
-                continue
-            terms = {zs[sid]: 1}
-            for e in cyc:
-                if e in ys:
-                    terms[ys[e]] = terms.get(ys[e], 0) - 1
-            for k in creators:
-                terms[xs[k]] = terms.get(xs[k], 0) + 1
-            m.add(terms, ub=len(creators), name="a created cycle must be cut")
+        zs = {i.smell_id: m.binary(f"z{n}") for n, i in enumerate(targets)}
+        self._constraints(m, targets, zs, ys, xs, state)
         for ng in state["cuts"]:
             m.add({xs[k]: 1 for k in ng}, ub=len(ng) - 1, name="no-good")
         for e, k in state.get("conflicts", []):              # this cut brings the dependency back
@@ -410,6 +398,30 @@ class Breaker:
         chosen = [k for k in range(len(cuts)) if sol.value(xs[k]) > 0.5]
         promised = [i.smell_id for i in targets if sol.value(zs[i.smell_id]) > 0.5]
         return (chosen, promised) if chosen and promised else None
+
+    def _constraints(self, m, targets, zs, ys, xs, state) -> None:
+        """A smell counts as removed (z) only if every known cycle among its elements is cut."""
+        for i in targets:
+            z = zs[i.smell_id]
+            cyc_list = state["cycles"].get(i.smell_id) or []
+            if not cyc_list:
+                m.add({z: 1}, ub=0)
+            for cyc in cyc_list:
+                terms = {}
+                for e in cyc:
+                    if e in ys:
+                        terms[ys[e]] = terms.get(ys[e], 0) - 1
+                m.add({z: 1, **terms}, ub=0, name="a cycle among its elements must be cut")
+        for sid, cyc, creators in state["extra"]:            # cycles through dependencies chosen cuts created
+            if sid not in zs:
+                continue
+            terms = {zs[sid]: 1}
+            for e in cyc:
+                if e in ys:
+                    terms[ys[e]] = terms.get(ys[e], 0) - 1
+            for k in creators:
+                terms[xs[k]] = terms.get(xs[k], 0) + 1
+            m.add(terms, ub=len(creators), name="a created cycle must be cut")
 
     def _search(self, cuts: list[Cut], targets, state, full, mode, limit, max_api, time_limit):
         """Benders loop. When the master's set creates a new smell, a clean subset of it is also built directly
@@ -443,7 +455,7 @@ class Breaker:
             res = self._result(ops, entry, chosen, cuts, targets)
             if better(res, state["fallback"]):
                 state["fallback"] = res
-            if not self._learn_cycles(ops, chosen, promised, cuts, targets, state):
+            if not self._learn(ops, chosen, promised, cuts, targets, state):
                 if res is None:
                     state["cuts"].append(list(chosen))
                     continue
