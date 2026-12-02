@@ -80,7 +80,8 @@ def new_errors(before: pd.DataFrame, after: pd.DataFrame, moved_files: dict[str,
     With ``root`` (the compiled working copy) and ``repo_packages``, an
     unresolved name that the file imports from a library package is ignored
     too: without the library javac may have resolved the name to a class of
-    the same package before the move, and cannot after it."""
+    the same package before the move, and cannot after it. In a file that misses a library package,
+    "exception is never thrown" is ignored as well (the library's ``throws`` clauses are unknown)."""
     lib_imports: dict[str, set[str]] = {}
 
     def library_import(file: str, name: str) -> bool:
@@ -98,6 +99,15 @@ def new_errors(before: pd.DataFrame, after: pd.DataFrame, moved_files: dict[str,
             lib_imports[file] = names
         return name in lib_imports[file]
 
+    # files that miss a library package: javac cannot know what the library's methods throw, so a
+    # try/catch moved into such a file may be reported as catching an exception that is never thrown
+    lib_missing = set()
+    if repo_packages is not None:
+        for r in after.itertuples(index=False):
+            if r.code == "compiler.err.doesnt.exist":
+                m = re.search(r"package\s+([\w.]+)\s+does not exist", r.message)
+                if m and m.group(1) not in repo_packages:
+                    lib_missing.add(r.file)
     back_file = {v: k for k, v in (moved_files or {}).items()}
     back_name = {v: k for k, v in (renamed or {}).items()}
     key_b = Counter(zip(before["file"], before["code"], before["message"]))
@@ -114,6 +124,8 @@ def new_errors(before: pd.DataFrame, after: pd.DataFrame, moved_files: dict[str,
             m = re.search(r"package\s+([\w.]+)\s+does not exist", r.message)
             if m and m.group(1) not in repo_packages:
                 continue                  # a library package (e.g. an import copied into a new interface)
+        if r.code == "compiler.err.except.never.thrown.in.try" and r.file in lib_missing:
+            continue
         if repo_symbols is not None and r.code.startswith("compiler.err.cant.resolve"):
             m = _SYMBOL.search(r.message)
             if m and (m.group(1) not in repo_symbols or library_import(r.file, m.group(1))):

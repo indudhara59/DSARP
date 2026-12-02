@@ -291,6 +291,11 @@ class Planner:
         tl = self.time_limit
         if kind == "god_component":
             plans, info = rs.split_god(self.rf, gid, central, tl, self._backend())
+            from .cluster_split import cluster_split            # finer split: clusters of classes
+            more, cinfo = cluster_split(self.rf, gid, central, tl, self._backend())
+            seen = [rs._key(p) for p in plans]
+            plans = plans + [p for p in more if rs._key(p) not in seen]
+            info = {**info, "clustering": cinfo}
             return plans, info, {}
         if kind == "feature_concentration":
             plans, info = rs.split_fc(self.rf, gid, central, tl, self._backend())
@@ -299,6 +304,13 @@ class Planner:
             members = json.loads(row["members"]) if isinstance(row["members"], str) else list(row["members"])
             plans, info = rs.consolidate(self.rf, gid, members, self.reported_by.get(gid))
             ctx = {"methods": info.get("methods_list", []), "concern_classes": info.get("concern_classes", [])}
+            if not info.get("skipped") and ctx["methods"]:
+                from .scatter_moves import move_methods          # move the scattering methods instead
+                more, minfo = move_methods(self.rf, gid, ctx["methods"], set(ctx["concern_classes"]))
+                plans = plans + more
+                info = {**info, "move_method": minfo}
+                if more:
+                    info.pop("why_none", None)
             return plans, {k: v for k, v in info.items() if k != "methods_list"}, ctx
         if kind in ("cyclic_dependency:class", "hub_like_dependency:class"):
             from . import classlevel as cl

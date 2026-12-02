@@ -1002,6 +1002,45 @@ code, or with the test code when they exist only there (rules `<tool>+tests`), i
 Simulated, same settings, without and with the cutter: Tika (46 unstable/hub groups) 12 → 21 groups with a plan,
 8 → 19 detector smells removed; Struts (38 groups) 18 → 20 groups, 11 → 13 removed.
 
+### 7d8. More plans for god components and scattered functionality (version 0.20)
+
+Two planners added **on top of** the existing ones (nothing is replaced: their plans join the candidates,
+and the simulation, the checks and the score choose as before).
+
+* **Clustering split of a god component** (`dsarp/plan/cluster_split.py`). The unit-based split moves whole
+  sets of related classes; in large packages relations glue most classes into one set and a single protected
+  or widely used class pins it. The clustering split works on *atoms* (a class with its nested classes and
+  tests), groups them with Louvain community detection on dependencies and relations (fixed seed), and
+  assigns the clusters to the package and up to four new sub-packages with CP-SAT/HiGHS: at most 30 types
+  each, no new package cycle (the package's current package cycle counts as one node, so a new sub-package
+  never joins it), few cut dependencies and moves, and a soft term against Designite's feature
+  concentration in the parts (new sub-packages free of it, the old package no worse than today). Plans
+  `cluster_*`, `cluster_cohesive_*` (cohesion weighted higher), and `*_open_*` variants when no split without
+  a new cycle exists. Approach: software clustering (Bunch, Mitchell and Mancoridis, TSE 2006; package
+  re-modularization, Bavota et al., EMSE 2013).
+* **Move Method for scattered functionality** (`dsarp/plan/scatter_moves.py`). Instead of gathering the
+  concern classes, a scattering method moves into a concern class it uses (the one it uses most), so it uses
+  only one concern package other than its own and no longer counts; only the existing, verified member moves
+  are used (static methods with what they need, instance methods that take the destination as a parameter
+  and use no state of their class). Plans `move_methods` (fix every package that can be fixed) and
+  `move_methods_min` (only packages whose share is removed completely).
+
+Simulated on the same inputs, best acceptable plan without and with the additions:
+
+| | God components removed | Scattered functionality removed |
+|---|---|---|
+| Tika (19 GC, 32 SF groups) | 2 -> 7 | 0 -> 1 |
+| Struts (10 GC groups; 56 SF groups) | 2 -> 3 | 0 -> 0 |
+
+Limits, measured: a split must break related sets larger than 30 types, and test classes count as unrelated
+types in Designite's LCC, so in packages that already have feature concentration the new sub-packages often
+have it too; such plans stay candidates and the score decides. Struts' scattered functionality is its
+cross-cutting core API (582 scattering methods would have to change; 22 can move): no method-level move
+removes it, Move Method only makes it smaller.
+
+The compile check now also ignores "exception is never thrown" in files that miss a library package (javac
+cannot know what the library throws); in fully resolved files the error still counts.
+
 ### Supported detector output
 
 * **Arcan**: `smell-characteristics.csv`, `smell-affects.csv`, `component-metrics.csv`.
