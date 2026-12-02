@@ -210,6 +210,13 @@ def test_build_errors_are_kept_compiler_messages_first():
            "[ERROR] -> [Help 1]\n[ERROR] Re-run Maven using the -X switch\n")
     e = bld.error_lines(log)
     assert e[0].endswith("B.java:[12,8] package a.c does not exist") and len(e) == 2
+    # Maven's own failure line keeps its text (it ends in "-> [Help 1]"); the help footer goes
+    e2 = bld.error_lines("[ERROR] Failed to execute goal de.thetaphi:forbiddenapis:3.8:check (default) on project "
+                         "tika-core: Check for forbidden API calls failed -> [Help 1]\n[ERROR] \n[ERROR] After "
+                         "correcting the problems, you can resume the build with the command\n"
+                         "[ERROR]   mvn <args> -rf :tika-core\n")
+    assert e2 == ["[ERROR] Failed to execute goal de.thetaphi:forbiddenapis:3.8:check (default) on project "
+                  "tika-core: Check for forbidden API calls failed"]
     after = bld.BuildResult("maven", False, [], 1.0, compiled=False, error="compilation failed", errors=e)
     base = bld.BuildResult("maven", True, [], 1.0, compiled=True)
     r = bld.compare(base, after)
