@@ -493,10 +493,16 @@ def provider_fetch_commands(repo: str | Path) -> list[list[str]]:
 def error_lines(log: str) -> list[str]:
     """The error lines of a build log, compiler messages (``File.java:[line,col] ...``) first, without Maven's
     generic help text."""
-    errs = [ln.strip() for ln in log.splitlines()
-            if ("[ERROR]" in ln or ": error:" in ln or ln.startswith("e: ")) and "Help 1" not in ln
-            and "re-run" not in ln.lower() and "-e switch" not in ln and "-X switch" not in ln
-            and "For more information" not in ln and ln.strip() not in ("[ERROR]", "[ERROR] ")]
+    noise = ("[Help 1] http", "re-run maven", "-e switch", "-x switch", "for more information about the errors",
+             "after correcting the problems", "mvn <args>", "to see the full stack trace")
+    errs = []
+    for ln in log.splitlines():
+        if not ("[ERROR]" in ln or ": error:" in ln or ln.startswith("e: ")):
+            continue
+        x = ln.replace(" -> [Help 1]", "").strip()
+        if x in ("[ERROR]", "") or any(n in x.lower() for n in (k.lower() for k in noise)):
+            continue
+        errs.append(x)
     java = [e for e in errs if ".java" in e or ".kt" in e]
     return list(dict.fromkeys(java + [e for e in errs if e not in java]))[:60]
 
