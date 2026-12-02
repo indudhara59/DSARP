@@ -163,6 +163,12 @@ def build(results: str | Path) -> str:
         if cds and cds.get("checked"):
             cards.insert(1, ("detector smells removed by the combined plan", f"{cds['removed']}/{cds['checked']}"))
     cards += [("no safe plan", counts["no safe plan"]), ("needs a design change", counts["needs a design change"])]
+    tiers = Counter(g.get("tier") for g in groups)
+    if any(tiers.get(t) for t in ("A", "B", "C")):
+        with_rec = tiers.get("A", 0) + tiers.get("B", 0) + tiers.get("C", 0)
+        cards.append(("groups with a recommendation (tier A verifiable plan · B guided refactoring · C design "
+                      "advice)", f"{with_rec}/{real} ({tiers.get('A', 0)} · {tiers.get('B', 0)} · "
+                                 f"{tiers.get('C', 0)})"))
     parts.append("<div class='cards'>" + "".join(f"<div class='card'><b>{html.escape(str(v))}</b>{k}</div>"
                                                 for k, v in cards) + "</div>")
     from .verify.run import LEVELS
@@ -185,7 +191,7 @@ def build(results: str | Path) -> str:
         v = vmap.get(g["group_id"], {})
         name = v.get("plan") or g.get("recommended")
         p = next((x for x in g["plans"] if x["name"] == name), None)
-        ov.append({"rank": g["rank"], "group": g["group_id"],
+        ov.append({"rank": g["rank"], "group": g["group_id"], "tier": g.get("tier", ""),
                    "smell": g["type"] + (" (class)" if g.get("level") == "class" else ""),
                    "elements": len(g.get("core", [])), "outcome": outc[g["group_id"]],
                    "plan": (name + (f" (instead of {v['fallback_from']})" if v.get("fallback_from") else ""))
@@ -206,6 +212,9 @@ def build(results: str | Path) -> str:
                     + ("; " + (g.get("relaxation") or {}).get("text", "") if (g.get("relaxation") or {}).get("found")
                        else ""))})
     parts.append(_table(pd.DataFrame(ov)))
+    tier_html = guided_section(groups)
+    if tier_html:
+        parts.append(tier_html)
     if report_md:
         parts.append("<h2>Plans step by step</h2>")
         body = report_md.split("\n", 2)[-1]
@@ -401,3 +410,32 @@ def _planned(g: dict, p: dict | None) -> str:
     if not d.get("targets"):
         return ""
     return f"{d['removed']}/{d['targets']}" + (f" (+{d['smaller']} smaller)" if d.get("smaller") else "")
+
+
+def guided_section(groups: list[dict]) -> str:
+    """Tier B (guided refactorings) and tier C (design advice): recommendations that are not verified fixes."""
+    rows = [g for g in groups if g.get("guided") or g.get("advice")]
+    if not rows:
+        return ""
+    out = ["<h2>Guided refactorings and design advice</h2>",
+           "<p>Groups for which no automatically verifiable plan removes the smell. <b>Tier B</b>: an exact "
+           "refactoring (what, from where, to where) with its effect measured on the program model; it needs a "
+           "manual design change and is not applied or tested automatically. <b>Tier C</b>: advice from the "
+           "catalogue of refactorings for the smell type, filled in with the group's elements. Neither counts as "
+           "a fix.</p>"]
+    for g in rows:
+        out.append(f"<h3>{html.escape(g['group_id'])}: {html.escape(g['type'].replace('_', ' '))}"
+                   f"{' (class)' if g.get('level') == 'class' else ''} · tier {html.escape(str(g.get('tier', '')))}"
+                   "</h3>")
+        for p in g.get("guided", []):
+            out.append(f"<p><b>{html.escape(p.get('refactoring', p['name']))}</b>: {html.escape(p.get('effect', ''))}"
+                       "</p><ol>" + "".join(f"<li>{html.escape(st)}</li>" for st in p.get("manual_steps", []))
+                       + "</ol>")
+        a = g.get("advice")
+        if a:
+            out.append(f"<p><b>{html.escape(a['title'])}</b>: {html.escape(a['text'])}</p><ul>"
+                       + (f"<li>elements: {html.escape(', '.join(a['elements']))}</li>" if a.get("elements") else "")
+                       + (f"<li>measured: {html.escape(', '.join(a['facts']))}</li>" if a.get("facts") else "")
+                       + (f"<li>why DSARP cannot apply it automatically: {html.escape(a['why_not_automatic'])}</li>"
+                          if a.get("why_not_automatic") else "") + "</ul>")
+    return "\n".join(out)

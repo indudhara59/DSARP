@@ -1041,6 +1041,34 @@ removes it, Move Method only makes it smaller.
 The compile check now also ignores "exception is never thrown" in files that miss a library package (javac
 cannot know what the library throws); in fully resolved files the error still counts.
 
+### 7d9. A recommendation for every smell: tiers, guided refactorings, advice (version 0.21)
+
+Some smells need a design change that DSARP cannot apply and test automatically. Every group now gets a
+**tier**, so the report gives every real smell a recommendation and keeps the verified numbers apart:
+
+| Tier | What the group gets | Checked by | Counted as a fix |
+|---|---|---|---|
+| A | a verifiable plan (as before) | simulation, then verification on the code | only when verification accepts it |
+| B | a guided refactoring (`plans.json`: `guided`): the exact change and its measured effect, with the manual steps | the program model (smell rule applied again after the change) | never |
+| C | design advice (`advice`): the catalogue refactoring for the smell type, with the group's elements and numbers | rule-based, no language model | never |
+| - | not a smell at this commit | | |
+
+Tier B refactorings (`dsarp/plan/guided.py`):
+
+* **Extract Class** for hub-like classes: the class's members are clustered by shared fields and calls
+  (Louvain, fixed seed); one or two clusters become a new class next to it; Arcan's hub rule is applied to the
+  class graph after the change, for the old and the new class.
+* **Introduce Facade** for scattered functionality: a facade in one concern package delegates the static
+  methods, static fields and constructors of the other concern packages (not exceptions); Designite's rule is
+  applied again.
+
+Guided and conditional (`if_relaxed_*`) plans are never verified as fixes. Dependency inversion for unstable
+dependencies needed no new code: the cutter already tries `extract_interface` for every dependency it cuts.
+
+Planned with `--groups 150`, every real group now has a recommendation. Struts: 133 real groups, tier A 77, B 29,
+C 27. Tika: 127 real groups, tier A 89, B 11, C 27. Before, only the tier-A groups had one (58 % and 70 %). Tier B removes 2 more scattered-functionality
+smells in Tika (simulated); elsewhere it makes the smell smaller.
+
 ### Supported detector output
 
 * **Arcan**: `smell-characteristics.csv`, `smell-affects.csv`, `component-metrics.csv`.

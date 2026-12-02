@@ -646,6 +646,8 @@ FALLBACK_PLANS = 3       # further plans verified when the recommended one does 
 
 
 def _acceptable(p: dict) -> bool:
+    if p.get("conditional") or p.get("guided"):
+        return False                                  # needs a rule relaxed, or a manual design change
     if not p.get("operations") or (p.get("checks") or {}).get("status") == "blocked":
         return False
     if (p.get("detector") or {}).get("removed") and not p.get("new_smell_count"):
