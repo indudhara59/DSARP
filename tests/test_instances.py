@@ -240,3 +240,23 @@ def test_verify_drops_the_step_that_creates_a_new_smell():
     from pathlib import Path
     j = Verifier._smell_culprit(v, None, {"group_id": "G"}, ops, [{}] * 3, [0, 1, 2], Path("/tmp"), compiles)
     assert j == 1 and compiles["n"] == 2                    # tried step 3 (still bad), then step 2 (clean)
+
+
+def test_a_partial_build_includes_the_modules_whose_archive_another_module_copies(tmp_path):
+    from dsarp.verify import build as bld
+    pom = "<project><artifactId>{a}</artifactId>{x}</project>"
+    (tmp_path / "pom.xml").write_text(pom.format(a="root", x="<modules><module>fs</module><module>server</module>"
+                                                            "</modules>"))
+    for d, x in (("fs", ""), ("server", "<build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId>"
+                                        "<configuration><artifactItems><artifactItem><artifactId>fs</artifactId>"
+                                        "<type>zip</type></artifactItem></artifactItems></configuration></plugin>"
+                                        "</plugins></build>")):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "pom.xml").write_text(pom.format(a=d, x=x))
+    assert bld.archive_modules(tmp_path) == {"fs"}
+    assert "-Dassembly.skipAssembly=true" not in bld.skip_checks(tmp_path)
+    (tmp_path / "mvnw").write_text("#!/bin/sh\necho \"$@\" > args.txt\n")
+    (tmp_path / "mvnw").chmod(0o755)
+    bld.build(tmp_path, ["server"], [], "maven", offline=True)
+    args = (tmp_path / "args.txt").read_text().split()
+    assert args[args.index("-pl") + 1] == "fs,server" and "-am" in args

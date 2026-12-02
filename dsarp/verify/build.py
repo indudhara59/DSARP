@@ -123,31 +123,58 @@ def skip_checks(repo: str | Path) -> list[str]:
 
 
 def uses_assembled_archives(repo: str | Path) -> bool:
-    """A module depends on an archive (zip, tar.gz, ...) of a module of the same build."""
-    repo = Path(repo)
-    key = ("archives", str(repo))
+    """A module needs an archive (zip, tar.gz, ...) that a module of the same build assembles."""
+    return bool(archive_modules(repo))
+
+
+def _module_graph(repo: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """For every module folder: the module folders it depends on (any ``<dependency>`` on a module of the build),
+    and the folders of the modules whose archive (zip, tar.gz, ...) it uses (``<dependency>`` or
+    ``<artifactItem>``)."""
+    key = ("graph", str(repo))
     if key in _CACHE:
         return _CACHE[key]
     poms = [p for p in repo.rglob("pom.xml") if not (set(p.relative_to(repo).parts[:-1]) & SKIP_PARTS)]
-    texts = [_read(p) for p in poms]
-    own = set()
-    for t in texts:
+    texts = {p.parent.relative_to(repo).as_posix() or ".": _read(p) for p in poms}
+    own: dict[str, str] = {}
+    for d, t in texts.items():
         body = re.sub(r"<parent>.*?</parent>", "", t, flags=re.S)
         m = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", body)
         if m:
-            own.add(m.group(1))
-    found = False
-    for t in texts:
-        for dep in re.findall(r"<dependency>(.*?)</dependency>", t, flags=re.S):
-            a = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", dep)
-            ty = re.search(r"<type>\s*([^<\s]+)\s*</type>", dep)
-            if a and ty and a.group(1) in own and ty.group(1) in ARCHIVE_TYPES:
-                found = True
-                break
-        if found:
-            break
-    _CACHE[key] = found
-    return found
+            own[m.group(1)] = d
+    deps: dict[str, set[str]] = {}
+    archives: dict[str, set[str]] = {}
+    for d, t in texts.items():
+        deps[d], archives[d] = set(), set()
+        for kind, block in re.findall(r"<(dependency|artifactItem)>(.*?)</(?:dependency|artifactItem)>", t, flags=re.S):
+            a = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", block)
+            if not a or a.group(1) not in own:
+                continue
+            ty = re.search(r"<type>\s*([^<\s]+)\s*</type>", block)
+            if ty and ty.group(1) in ARCHIVE_TYPES:
+                archives[d].add(own[a.group(1)])
+            elif kind == "dependency":
+                deps[d].add(own[a.group(1)])
+    _CACHE[key] = (deps, archives)
+    return deps, archives
+
+
+def archive_modules(repo: str | Path, modules: list[str] | None = None) -> set[str]:
+    """Folders of the modules whose assembled archive (zip, tar.gz, ...) a module uses, as a ``<dependency>`` or
+    as an ``<artifactItem>`` that maven-dependency-plugin copies (Apache Tika: tika-server-core copies the zip of
+    tika-pipes-file-system). ``-am`` does not follow an artifactItem, so a build of selected modules has to add
+    them, and the assembly plugin must run. With ``modules``: only those the build of these modules (and the
+    modules they depend on) needs; without: all."""
+    deps, archives = _module_graph(Path(repo))
+    if modules is None:
+        return set().union(*archives.values()) if archives else set()
+    todo, seen = [m for m in modules if m in deps], set()
+    while todo:                                    # the modules -am builds
+        m = todo.pop()
+        if m not in seen:
+            seen.add(m)
+            todo += list(deps.get(m, ()))
+    return set().union(*(archives.get(m, set()) for m in seen)) if seen else set()
 
 
 _CACHE: dict = {}
@@ -366,6 +393,8 @@ def build(repo: str | Path, modules: list[str], tests: list[str], tool: str = "a
     simple = sorted({t.rsplit(".", 1)[-1] for t in tests})
     mods = sorted({m for m in modules if m and m != "."})
     if tool == "maven":
+        if mods:                                    # modules whose archive another module copies: built too
+            mods = sorted(set(mods) | archive_modules(repo, mods))
         base = _maven(repo, offline) + (["-pl", ",".join(mods), "-am"] if mods else [])
         compile_cmd = base + [MAVEN_BUILD, "-DskipTests"] + skip_checks(repo)
         test_cmd = base + [MAVEN_BUILD, "-Dtest=" + ",".join(simple), "-Dsurefire.failIfNoSpecifiedTests=false",
