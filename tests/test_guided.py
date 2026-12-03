@@ -126,3 +126,23 @@ def test_report_lists_guided_plans_and_advice():
                                        "elements": ["com.y"], "facts": [], "why_not_automatic": "why"}}])
     assert "Introduce Facade" in html and "Create class X." in html and "Split the package by feature" in html
     assert guided_section([]) == ""
+
+
+def test_build_includes_the_modules_of_the_selected_tests():
+    from types import SimpleNamespace
+    from dsarp.verify.run import Verifier
+    v = Verifier.__new__(Verifier)
+    v.rw = SimpleNamespace(type_file={"a.Core": "core/src/main/java/a/Core.java",
+                                      "it.CoreIT": "itests/src/test/java/it/CoreIT.java"})
+    v.file_module = {"core/src/main/java/a/Core.java": "core", "itests/src/test/java/it/CoreIT.java": "itests"}
+    v._destination_modules = lambda ops: set()
+    assert v._build_modules({"a.Core"}, [], ["it.CoreIT"]) == ["core", "itests"]
+
+
+def test_web_verify_can_redo_chosen_groups_only():
+    from dsarp.web.stages import BY_ID, StageError, option_args
+    st = BY_ID["verify"]
+    args = option_args(st, {"only": "G-pac-8ad8143b, F-pac-e721a6c6"})
+    assert args[:4] == ["--group", "G-pac-8ad8143b", "--group", "F-pac-e721a6c6"]
+    with pytest.raises(StageError):
+        option_args(st, {"only": "G-pac-8ad8143b; rm -rf /"})

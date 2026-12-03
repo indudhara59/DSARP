@@ -11,6 +11,8 @@ attached to an issue or opened offline.
 from __future__ import annotations
 
 import html
+
+from . import __version__
 import json
 from collections import Counter
 import re
@@ -124,7 +126,9 @@ def build(results: str | Path) -> str:
              f"</title><style>{CSS}</style></head><body>",
              f"<h1>Architectural refactoring report: {html.escape(name)}</h1>",
              f"<p>Commit <code>{html.escape(str(model.get('commit', '')))}</code>, "
-             f"DSARP {html.escape(str(model.get('dsarp_version', '')))}.</p>"]
+             f"report by DSARP {html.escape(__version__)}"
+             + (f" (program model built with {html.escape(str(model['dsarp_version']))})"
+                if model.get("dsarp_version") and str(model["dsarp_version"]) != __version__ else "") + ".</p>"]
     groups = plans.get("groups", [])
     vmap = {v["group_id"]: v for v in verify}
     outc = {g["group_id"]: outcome(g, vmap.get(g["group_id"])) for g in groups}

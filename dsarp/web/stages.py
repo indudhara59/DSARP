@@ -188,6 +188,8 @@ STAGES: tuple[Stage, ...] = (
           outputs=("verify/verification.json", "verify/summary.csv"), requires=("plan", "checkout"),
           optional_requires=("review",),
           options=(Option("groups", "--groups", "int", None, "only the first N groups (empty = all)", minimum=1),
+                   Option("only", "--group", "text", None, "only these group ids, separated by spaces or commas "
+                          "(e.g. G-pac-8ad8143b F-pac-e721a6c6); the other groups keep their earlier results"),
                    Option("workers", "--workers", "int", 1, "groups verified at the same time (give the job about 8 "
                           "CPUs and 16G of memory per worker)", minimum=1),
                    Option("build", "--build", "choice", "auto", "build with the project's build and run the tests "
@@ -230,6 +232,9 @@ ORDER = [s.id for s in STAGES]
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
+GROUP_ID = re.compile(r"^[A-Za-z]{1,3}-[a-z]{3}-[0-9a-f]{6,16}$")
+
+
 class StageError(ValueError):
     """Bad stage id or option value."""
 
@@ -256,7 +261,7 @@ def _value(opt: Option, raw) -> object:
             raise StageError(f"{opt.name}: must be one of {', '.join(opt.choices)}")
         return str(raw)
     text = str(raw).strip()
-    if len(text) > 200 or any(c in text for c in "\n\r\0"):
+    if len(text) > (2000 if opt.flag == "--group" else 200) or any(c in text for c in "\n\r\0"):
         raise StageError(f"{opt.name}: invalid text")
     return text
 
@@ -277,6 +282,13 @@ def option_args(stage: Stage, values: dict | None) -> list[str]:
                 args.append(opt.flag)
         elif opt.kind == "choice" and opt.name == "llm" and v == "none":
             continue
+        elif opt.flag == "--group":                  # several group ids: one flag each
+            ids = [x for x in re.split(r"[\s,]+", str(v)) if x]
+            bad = [x for x in ids if not GROUP_ID.match(x)]
+            if bad:
+                raise StageError(f"{opt.name}: not a group id: {', '.join(bad)}")
+            for x in ids:
+                args += [opt.flag, x]
         else:
             if isinstance(v, float) and v.is_integer():
                 v = int(v)
