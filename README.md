@@ -1069,6 +1069,16 @@ Planned with `--groups 150`, every real group now has a recommendation. Struts: 
 C 27. Tika: 127 real groups, tier A 89, B 11, C 27. Before, only the tier-A groups had one (58 % and 70 %). Tier B removes 2 more scattered-functionality
 smells in Tika (simulated); elsewhere it makes the smell smaller.
 
+### 7d10. Tests in other modules; re-verifying chosen groups (version 0.21.1)
+
+* Verify now also builds the modules of the selected tests. Tests often live in other modules than the classes
+  they test (Tika's integration-test modules); before, they were not built, did not run after the change, and
+  the plan was reported as "breaks tests: the selected tests no longer run" (7 of 209 groups on Tika, 0.21.0).
+* The web interface's Verify stage has a field for group ids (`--group`, repeatable on the command line):
+  only those groups are verified again, the other groups keep their earlier results.
+* The report header names the DSARP version of the report and, if different, the one that built the program
+  model.
+
 ### Supported detector output
 
 * **Arcan**: `smell-characteristics.csv`, `smell-affects.csv`, `component-metrics.csv`.

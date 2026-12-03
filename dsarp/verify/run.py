@@ -237,6 +237,13 @@ class Verifier:
                              + (f"; {len(flaky)} flaky" if flaky else ""))
         return out
 
+    def _build_modules(self, changed: set[str], ops: list[dict], tests: list[str]) -> list[str]:
+        """Modules to build: those of the changed classes, of their new homes, and of the selected tests. Tests
+        often live in other modules (integration-test modules); not built, they would not run, and the plan would
+        look as if it stopped them from running."""
+        mods = {self.file_module.get(self.rw.type_file.get(c, ""), "") for c in set(changed) | set(tests)}
+        return sorted((mods | self._destination_modules(ops)) - {""})
+
     def _control(self, gid: str, modules: list[str], tests: list[str], cmpb: dict, after_b,
                  renamed: dict[str, str]) -> dict:
         """The same build and test selection on the unchanged code (a control run). The baseline runs the whole
@@ -411,9 +418,7 @@ class Verifier:
                 changed |= {interface_name(o) for o in kept_ops if o["op"] == "extract_interface"}
                 tests, scope = bld.select_tests_scoped(self.model, changed) if self.run_tests else ([], "not run")
                 rec["test_scope"] = scope
-                modules = sorted(({self.file_module.get(f, "") for f in
-                                   [self.rw.type_file.get(c, "") for c in changed]}
-                                  | self._destination_modules(kept_ops)) - {""})
+                modules = self._build_modules(changed, kept_ops, tests)
                 if self.build_tool == "none":
                     rec["build"] = {"status": "not built", "check": "compiler only",
                                     "reason": "the build was switched off (--build none): only the compiler check "
